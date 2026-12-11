@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "isolationMode": {
+      "value": "SharedRls"
+    },
+    "tenantId": {
+      "value": "tenant-cafe-c"
+    },
+    "tenantName": {
+      "value": "C社カフェ＆ダイニング"
+    },
+    "industry": {
+      "value": "Dining"
+    },
+    "region": {
+      "value": "japaneast"
+    },
+    "readerReplicas": {
+      "value": 2
+    },
+    "writerVCores": {
+      "value": 16
+    },
+    "enableFabricMirroring": {
+      "value": true
+    },
+    "sharedPoolStampId": {
+      "value": "hdb-shared-pool-01"
+    },
+    "sharedHorizonWriterName": {
+      "value": "hdb-shared-pool-01-writer"
+    },
+    "sharedKeyVaultName": {
+      "value": "kv-loyalty-shared-pool"
+    },
+    "sharedAppConfigName": {
+      "value": "appcs-loyalty-shared-pool"
+    },
+    "sharedContainerAppsEnvName": {
+      "value": "cae-loyalty-shared-pool"
+    }
+  }
+}

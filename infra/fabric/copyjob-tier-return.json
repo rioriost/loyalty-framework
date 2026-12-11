@@ -1,0 +1,87 @@
+{
+  "$schema": "https://learn.microsoft.com/en-us/fabric/data-factory/schemas/copyjob-v1.json",
+  "name": "copyjob-fabric-tier-and-risk-return",
+  "version": "1.2.0",
+  "description": "Microsoft Fabric Copy Job (Data Delivery) pipeline specification that returns computed membership tiers (REGULAR/SILVER/GOLD/PLATINUM) and Clawback fraud risk scores from Fabric OneLake Gold Lakehouse back into Azure HorizonDB staging table fabric_sync.member_tier_staging, then triggers idempotent merge procedure fabric_sync.apply_member_tier_staging.",
+  "schedule": {
+    "frequency": "Daily",
+    "cronExpression": "0 18 * * *",
+    "timeZone": "UTC",
+    "note": "Runs daily at 03:00 JST (18:00 UTC) and on-demand after monthly tier closing."
+  },
+  "parameters": {
+    "tenantId": {
+      "type": "String",
+      "defaultValue": "tenant-retail-a"
+    },
+    "fabricBatchId": {
+      "type": "String",
+      "defaultValue": "@concat('fbatch_', formatDateTime(utcnow(), 'yyyyMMddHHmmss'))"
+    }
+  },
+  "source": {
+    "type": "FabricLakehouseTable",
+    "workspaceRole": "OneLakeGoldAnalytics",
+    "lakehouseName": "lh_loyalty_gold",
+    "tableName": "gold_member_tier_and_risk",
+    "query": "SELECT tenant_id, wallet_id, computed_tier_code, CAST(fraud_risk_score AS DECIMAL(5,2)) AS fraud_risk_score, '@{pipeline().parameters.fabricBatchId}' AS fabric_batch_id, CURRENT_TIMESTAMP AS synced_at FROM lh_loyalty_gold.dbo.gold_member_tier_and_risk WHERE tenant_id = '@{pipeline().parameters.tenantId}'"
+  },
+  "sink": {
+    "type": "AzureHorizonDBPostgreSql",
+    "authentication": "UserAssignedManagedIdentity",
+    "schemaName": "fabric_sync",
+    "tableName": "member_tier_staging",
+    "fullTableName": "fabric_sync.member_tier_staging",
+    "writeBehavior": "Upsert",
+    "upsertSettings": {
+      "keys": [
+        "tenant_id",
+        "wallet_id"
+      ]
+    },
+    "batchSize": 5000,
+    "maxConcurrentConnections": 4
+  },
+  "columnMapping": [
+    {
+      "source": "tenant_id",
+      "sink": "tenant_id",
+      "dataType": "TEXT"
+    },
+    {
+      "source": "wallet_id",
+      "sink": "wallet_id",
+      "dataType": "TEXT"
+    },
+    {
+      "source": "computed_tier_code",
+      "sink": "computed_tier_code",
+      "dataType": "TEXT"
+    },
+    {
+      "source": "fraud_risk_score",
+      "sink": "fraud_risk_score",
+      "dataType": "NUMERIC(5,2)"
+    },
+    {
+      "source": "fabric_batch_id",
+      "sink": "fabric_batch_id",
+      "dataType": "TEXT"
+    },
+    {
+      "source": "synced_at",
+      "sink": "synced_at",
+      "dataType": "TIMESTAMPTZ"
+    }
+  ],
+  "postCopyScript": {
+    "scriptFile": "infra/fabric/apply_fabric_staging.sql",
+    "invocationSql": "SELECT fabric_sync.apply_member_tier_staging(@tenantId, @fabricBatchId);",
+    "idempotent": true,
+    "retryPolicy": {
+      "count": 3,
+      "intervalInSeconds": 15,
+      "exponentialBackoff": true
+    }
+  }
+}

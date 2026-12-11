@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://loyalty.horizondb.local/contracts/diff-trace-protocol.json",
+  "title": "3-Way Differential Testing Trace Protocol v1.0",
+  "description": "Frozen wire protocol for comparing Lean 4 (`lake exe loyalty-oracle`), Rust Core (`core-oracle`), and HorizonDB API (`loyalty-api` with `X-Debug-Tx-Time`). All three executables accept TraceInput JSON on stdin (or --input <file>) and emit TraceOutput JSON on stdout.",
+  "rules": {
+    "fefo_total_order": "Sort unexpired candidate lots (where remaining_points > 0 and tx_time < expires_at) strictly by (expires_at ASC, earned_at ASC, lot_id ASC).",
+    "sync_expiration_before_write": "At the start of any command at tx_time, any lot with remaining_points > 0 and expires_at <= tx_time is expired (up to max_sync_expire_lots = 50 per command in order of expires_at ASC, earned_at ASC, lot_id ASC), moving remaining_points to expired_points and emitting delta with reason EXPIRE_SWEEP.",
+    "insufficient_balance_atomic_reject": "If a Redeem command requests points > sum of unexpired remaining_points at tx_time, return status = 'ERROR', error_code = 'INSUFFICIENT_BALANCE'. No lot balances or wallet_seq are modified (except idempotency record if applicable; for pure trace state comparison, rejected commands leave wallet_seq, lots, and available_balance unchanged).",
+    "lifo_partial_return": "A PartialReturn references ref_tx_id (a prior Redeem). It restores points in exact reverse order (LIFO) of the original Redeem's lot allocations, bounded by the remaining unreturned allocation of each lot. If cumulative returned points for ref_tx_id would exceed original redeemed points, reject with error_code = 'REFUND_EXCEEDS_SPENT'.",
+    "post_expiration_partial_return": "During PartialReturn of amount x to a lot where tx_time >= lot.expires_at, emit two deltas in order: (+x, 'RETURN_RESTORE') and (-x, 'IMMEDIATE_EXPIRE'). The lot's remaining_points stays 0, expired_points increases by x, and available_balance at tx_time remains unchanged.",
+    "clawback_accounting_identity": "A Clawback of target amount c against ref_tx_id (an Earn that created target_lot_id) first checks that cumulative clawback does not exceed initial_points (c <= lot.initial_points - lot.clawed_back_points; otherwise reject with error_code = 'CLAWBACK_EXCEEDS_EARNED'). Then it computes: (1) cancel_unused = min(c, lot.remaining_points), reducing lot.remaining_points by cancel_unused with delta (-cancel_unused, 'CLAWBACK_UNUSED'); (2) offset_expired = min(c - cancel_unused, lot.expired_points), reducing lot.expired_points by offset_expired with delta (0, 'CLAWBACK_EXPIRED_OFFSET'); (3) review_shortfall = c - cancel_unused - offset_expired, increasing wallet.review_debt_total by review_shortfall; and increments lot.clawed_back_points by c. Invariant: c == cancel_unused + offset_expired + review_shortfall.",
+    "idempotency": "If a command has the same idempotency_key as an earlier command in the trace, the state does not change, idempotent_replay = true, deltas = [], and the step returns the original status and error_code alongside the current state snapshot (wallet_seq, available_balance, review_debt_total, and lots).",
+    "lots_output_sort_order": "In every step output, `lots` MUST be sorted by ASCII byte order of `lot_id` (lot_id ASC, SQL COLLATE \"C\") so JSON comparison across Lean 4, Rust, and DB is canonical."
+  },
+  "golden_vector_chapter4": {
+    "input": {
+      "protocol_version": "1.0",
+      "seed": 1,
+      "tenant_id": "tenant-retail-a",
+      "isolation_mode": "DeploymentStamp",
+      "wallet_id": "w-golden-01",
+      "commands": [
+        {
+          "step": 1,
+          "idempotency_key": "cmd-1",
+          "tx_time": 100,
+          "kind": "Earn",
+          "tx_id": "tx-1",
+          "lot_id": "L1",
+          "points": 500,
+          "expires_at": 500
+        },
+        {
+          "step": 2,
+          "idempotency_key": "cmd-2",
+          "tx_time": 150,
+          "kind": "Earn",
+          "tx_id": "tx-2",
+          "lot_id": "L2",
+          "points": 500,
+          "expires_at": 1000
+        },
+        {
+          "step": 3,
+          "idempotency_key": "cmd-3",
+          "tx_time": 200,
+          "kind": "Redeem",
+          "tx_id": "tx-3",
+          "points": 700
+        },
+        {
+          "step": 4,
+          "idempotency_key": "cmd-4",
+          "tx_time": 600,
+          "kind": "PartialReturn",
+          "tx_id": "tx-4",
+          "ref_tx_id": "tx-3",
+          "points": 300
+        },
+        {
+          "step": 5,
+          "idempotency_key": "cmd-5",
+          "tx_time": 650,
+          "kind": "Clawback",
+          "tx_id": "tx-5",
+          "ref_tx_id": "tx-1",
+          "target_lot_id": "L1",
+          "points": 500
+        },
+        {
+          "step": 6,
+          "idempotency_key": "cmd-3",
+          "tx_time": 700,
+          "kind": "Redeem",
+          "tx_id": "tx-3",
+          "points": 700
+        }
+      ]
+    },
+    "expected_output": {
+      "protocol_version": "1.0",
+      "seed": 1,
+      "wallet_id": "w-golden-01",
+      "steps": [
+        {
+          "step": 1,
+          "idempotency_key": "cmd-1",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": false,
+          "wallet_seq": 1,
+          "available_balance": 500,
+          "review_debt_total": 0,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 500, "expired_points": 0 }
+          ],
+          "deltas": [
+            { "lot_id": "L1", "delta": 500, "reason": "EARN" }
+          ]
+        },
+        {
+          "step": 2,
+          "idempotency_key": "cmd-2",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": false,
+          "wallet_seq": 2,
+          "available_balance": 1000,
+          "review_debt_total": 0,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 500, "expired_points": 0 },
+            { "lot_id": "L2", "earned_at": 150, "expires_at": 1000, "initial_points": 500, "remaining_points": 500, "expired_points": 0 }
+          ],
+          "deltas": [
+            { "lot_id": "L2", "delta": 500, "reason": "EARN" }
+          ]
+        },
+        {
+          "step": 3,
+          "idempotency_key": "cmd-3",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": false,
+          "wallet_seq": 3,
+          "available_balance": 300,
+          "review_debt_total": 0,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 0, "expired_points": 0 },
+            { "lot_id": "L2", "earned_at": 150, "expires_at": 1000, "initial_points": 500, "remaining_points": 300, "expired_points": 0 }
+          ],
+          "deltas": [
+            { "lot_id": "L1", "delta": -500, "reason": "REDEEM_FEFO" },
+            { "lot_id": "L2", "delta": -200, "reason": "REDEEM_FEFO" }
+          ]
+        },
+        {
+          "step": 4,
+          "idempotency_key": "cmd-4",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": false,
+          "wallet_seq": 4,
+          "available_balance": 500,
+          "review_debt_total": 0,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 0, "expired_points": 100 },
+            { "lot_id": "L2", "earned_at": 150, "expires_at": 1000, "initial_points": 500, "remaining_points": 500, "expired_points": 0 }
+          ],
+          "deltas": [
+            { "lot_id": "L2", "delta": 200, "reason": "RETURN_RESTORE" },
+            { "lot_id": "L1", "delta": 100, "reason": "RETURN_RESTORE" },
+            { "lot_id": "L1", "delta": -100, "reason": "IMMEDIATE_EXPIRE" }
+          ]
+        },
+        {
+          "step": 5,
+          "idempotency_key": "cmd-5",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": false,
+          "wallet_seq": 5,
+          "available_balance": 500,
+          "review_debt_total": 400,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 0, "expired_points": 0 },
+            { "lot_id": "L2", "earned_at": 150, "expires_at": 1000, "initial_points": 500, "remaining_points": 500, "expired_points": 0 }
+          ],
+          "deltas": [
+            { "lot_id": "L1", "delta": 0, "reason": "CLAWBACK_EXPIRED_OFFSET" }
+          ]
+        },
+        {
+          "step": 6,
+          "idempotency_key": "cmd-3",
+          "status": "OK",
+          "error_code": null,
+          "idempotent_replay": true,
+          "wallet_seq": 5,
+          "available_balance": 500,
+          "review_debt_total": 400,
+          "lots": [
+            { "lot_id": "L1", "earned_at": 100, "expires_at": 500, "initial_points": 500, "remaining_points": 0, "expired_points": 0 },
+            { "lot_id": "L2", "earned_at": 150, "expires_at": 1000, "initial_points": 500, "remaining_points": 500, "expired_points": 0 }
+          ],
+          "deltas": []
+        }
+      ],
+      "invariants": {
+        "lot_conservation_and_nonneg": true,
+        "fefo_deterministic_and_unexpired": true,
+        "partial_refund_bounded_and_post_exp_neutral": true,
+        "clawback_accounting_identity": true,
+        "idempotency": true
+      }
+    }
+  }
+}

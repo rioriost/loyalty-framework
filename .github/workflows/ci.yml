@@ -1,0 +1,35 @@
+name: HorizonDB Loyalty CI & 3-Way Differential Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  formal-lean4:
+    name: "SA-1: Lean 4 Proofs & Oracle Build"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Lean 4 specification and verify zero sorry
+        working-directory: formal
+        run: |
+          lake build
+          ! grep -rnw "sorry" LoyaltySpec/
+
+  rust-workspace:
+    name: "SA-3: Rust Core, API & Worker Tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run cargo test across workspace
+        run: cargo test --workspace
+
+  diff-harness-10k:
+    name: "SA-6: 3-Way Differential Testing (Lean 4 vs Rust vs DB Engine)"
+    needs: [formal-lean4, rust-workspace]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run 10,000-seed differential verification
+        run: python3 tests/diff-harness/run_diff_10k.py --seeds 10000

@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>並列サブエージェント短期実装計画書 | 会員ポイント・ロイヤルティシステム (Azure HorizonDB)</title>
+<style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{margin:0;background:#f7f7f2;color:#162e30;font:16px/1.8 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;font-feature-settings:"palt";overflow-wrap:anywhere}
+a{color:#00645d;text-underline-offset:3px}
+a:focus-visible,button:focus-visible{outline:3px solid #af5b14;outline-offset:4px}
+p{margin:.6em 0 1em}
+h1,h2,h3,h4{line-height:1.4;margin:0;letter-spacing:.015em}
+h1{font-size:clamp(30px,4.6vw,56px);line-height:1.2}
+h2{font-size:clamp(24px,3.2vw,36px)}
+h3{font-size:20px;margin:1.5em 0 .6em}
+h4{font-size:16px}
+strong{color:#123e3d}
+code,.mono,.figtag,.mark,.num,.kicker{font-family:ui-monospace,"SFMono-Regular",Menlo,monospace}
+code{font-size:.88em;overflow-wrap:anywhere;background:#eaf0ea;padding:.05em .3em;border-radius:3px;color:#174f4c}
+pre{background:#122b2b;color:#e6f2ed;padding:12px 15px;border-radius:6px;overflow-x:auto;font:13px/1.55 ui-monospace,"SFMono-Regular",Menlo,monospace;margin:10px 0}
+pre code{background:none;color:inherit;padding:0;font-size:inherit}
+.wrap{max-width:1180px;margin:auto;padding:0 clamp(16px,4vw,56px)}
+.hero{background:#103c3d;color:#f6f5e9;border-bottom:7px solid #e5ac5e}
+.hero .wrap{display:grid;grid-template-columns:1.45fr .85fr;gap:clamp(22px,5vw,72px);align-items:center;padding-top:38px;padding-bottom:42px}
+.kicker,.figtag,.mark{font-size:12px;font-weight:700;letter-spacing:.09em}
+.hero .kicker{color:#b5decf;display:block;margin-bottom:14px}
+.hero p{max-width:48em;color:#e1eee6;margin:16px 0 0}
+.hero .meta{font-size:13px;color:#bbd7cb;margin-top:20px}
+.summarycard{background:#fff9e8;color:#193f3c;padding:18px 22px;border-radius:4px;box-shadow:6px 6px 0 #082e30;border-top:4px solid #e5ac5e}
+.summarycard header{font-weight:700;display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.summarycard dl{margin:12px 0;display:grid;grid-template-columns:1fr auto}
+.summarycard dt,.summarycard dd{border-top:1px dashed #b9c8b9;padding:5px 0;font-size:14px}
+.summarycard dd{text-align:right;margin:0;font-variant-numeric:tabular-nums;font-weight:700}
+.summarycard .total{display:flex;align-items:baseline;justify-content:space-between;border-top:2px solid #2f5c55;padding-top:7px}
+.summarycard .total b{font:700 28px/1.25 ui-monospace,monospace}
+.layout{display:grid;grid-template-columns:185px minmax(0,1fr);gap:clamp(22px,4vw,56px)}
+.toc{align-self:start;position:sticky;top:16px;padding:23px 0}
+.toc h2{font-size:15px;color:#44645c;margin:0 0 12px}
+.toc a{display:block;text-decoration:none;padding:7px 0;border-bottom:1px solid #dbe2d9;font-size:14px;font-weight:600}
+.toc a:hover{text-decoration:underline}
+.toc span{font:12px ui-monospace,monospace;color:#687b70;margin-right:7px}
+main{min-width:0}
+section{padding:38px 0 34px;border-bottom:1px solid #cbd6cc}
+.sectionhead{display:flex;align-items:baseline;gap:12px;margin-bottom:14px}
+.num{color:#576e60;font-size:15px;border-top:3px solid #e1a65e;padding-top:3px}
+.lead{font-size:17px;line-height:1.85}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.card{padding:16px 18px;background:#fff;border:1px solid #ced9ce;border-radius:5px}
+.card p{margin:.4em 0 0;font-size:14px}
+.call{border-left:4px solid #2a7c70;background:#e5f0e8;padding:13px 17px;margin:18px 0}
+.warm{background:#f8ecd8;border-color:#ba7839}
+.tablebox{max-width:100%;overflow-x:auto;margin:13px 0 20px;border:1px solid #ced8cd;border-radius:5px;background:white}
+table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.65}
+th,td{padding:10px 12px;border-bottom:1px solid #dfe5db;vertical-align:top;text-align:left}
+thead th{background:#e8eee6;color:#22463e;white-space:nowrap}
+tbody th{font-weight:650}
+tr:last-child td,tr:last-child th{border-bottom:none}
+figure{margin:20px 0;border:1px solid #c6d3c8;border-radius:6px;overflow:hidden;background:#fff}
+figcaption{padding:10px 16px;background:#edf1e9;font-size:14px;color:#315046}
+.figtag{color:#285d52;margin-right:9px;white-space:nowrap}
+.figbody{padding:8px;overflow-x:auto}
+.diagram{display:block;width:100%;height:auto;min-width:640px}
+.diagram text{font-family:-apple-system,"Hiragino Sans",Meiryo,sans-serif}
+.diagram .edge{fill:none;stroke:#54776f;stroke-width:2}
+.diagram .title{font-weight:700;font-size:15px}
+.diagram .sub{font-size:11.5px}
+.badge{display:inline-block;padding:2px 8px;border-radius:99px;font:700 11px/1.4 ui-monospace,monospace;background:#e3efe8;color:#175245;border:1px solid #b5d0c2}
+.badge.sa1{background:#154e47;color:#fff;border-color:#154e47}
+.badge.sa2{background:#215f78;color:#fff;border-color:#215f78}
+.badge.sa3{background:#7d4616;color:#fff;border-color:#7d4616}
+.badge.sa4{background:#523c7a;color:#fff;border-color:#523c7a}
+.badge.sa5{background:#2b6a46;color:#fff;border-color:#2b6a46}
+.badge.sa6{background:#82312a;color:#fff;border-color:#82312a}
+.flow{counter-reset:step;list-style:none;margin:14px 0 14px 12px;padding:0}
+.flow li{position:relative;padding:0 0 15px 38px;margin-left:4px;border-left:1px solid #b9cec0}
+.flow li:last-child{border-left-color:transparent;padding-bottom:0}
+.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:-12px;top:0;width:24px;height:24px;text-align:center;line-height:24px;background:#22594f;color:#fff;border-radius:50%;font-family:ui-monospace,monospace}
+.flow li strong{display:block}
+.board{border:2px solid #1d544b;border-radius:8px;background:#fff;margin:20px 0;overflow:hidden}
+.boardbar{background:#103c3d;color:#f6f5e9;padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.filtergroup{display:flex;flex-wrap:wrap;gap:6px}
+.filtergroup button{background:#1a504d;color:#d8ece4;border:1px solid #3c7872;border-radius:4px;padding:6px 11px;cursor:pointer;font:600 12px/1.3 -apple-system,sans-serif}
+.filtergroup button[aria-pressed="true"]{background:#e5ac5e;color:#103c3d;border-color:#e5ac5e}
+.boardbody{padding:16px;background:#f9fbf8}
+.promptbox{background:#122b2b;color:#e6f2ed;padding:14px 16px;border-radius:6px;font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;margin-top:10px}
+.btn{background:#195244;color:#fff;border:1px solid #195244;border-radius:4px;padding:6px 12px;cursor:pointer;font:600 13px/1.2 -apple-system,sans-serif}
+.btn.sec{background:#fff;color:#195244;border-color:#7fa194}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:12px;background:white;padding:8px}
+footer{padding:25px 0;color:#496155;font-size:13px}
+@media(max-width:860px){.layout{display:block}.toc{position:static;border-bottom:1px solid #ccd8cc;padding:16px 0}.toc div{display:flex;flex-wrap:wrap;gap:5px 14px}.hero .wrap,.grid2,.grid3{grid-template-columns:1fr}}
+@media print{@page{size:A4;margin:12mm}.wrap{max-width:none;padding:0}.hero{background:white;color:#153a34;border-bottom:2px solid #25594b}.hero .meta,.hero .kicker,.hero p{color:#385448}.toc,.skip,.boardbar{display:none!important}.layout{display:block}body{font-size:10pt;background:white}section{padding:14px 0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">本文に移動</a>
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <span class="kicker">PARALLEL SUBAGENT EXECUTION PLAN　/　AZURE HORIZONDB</span>
+      <h1>並列サブエージェントによる<br>短期実装計画書</h1>
+      <p>承認済みの会員ポイント・ロイヤルティシステム設計書（v1.2）を、<strong>契約先行（Contract-First）＋ディレクトリ専有（Zero File Conflict）</strong>の原則で6つの専門サブエージェントへ分割し、全5 Wave（標準10営業日）で並列実装・形式検証・移行検証まで完遂する実行計画。</p>
+      <p class="meta">計画版 v1.0　／　2026年12月11日　／　<a href="loyalty-system-design.html" style="color:#f3c27e">システム設計書 (v1.2)</a> ・ <a href="loyalty-demo-app.html" style="color:#f3c27e">3層デモWeb UIひな形</a> 対応</p>
+    </div>
+    <aside class="summarycard" aria-label="並列実装計画サマリ">
+      <header><span>並列実装メトリクス</span><span class="mono">WAVE 0–4</span></header>
+      <dl>
+        <dt>並列サブエージェント数</dt><dd>6 並列 (SA-1〜SA-6)</dd>
+        <dt>レビュー専門エージェント</dt><dd>3 種 (Rubber-Duck/Code/Sec)</dd>
+        <dt>ファイル書込競合</dt><dd>0 件 (ディレクトリ完全分離)</dd>
+        <dt>テナント分離デフォルト</dt><dd>Deployment Stamps (+RLS選択可)</dd>
+      </dl>
+      <div class="total"><span>想定リードタイム</span><b>10 営業日</b></div>
+      <a href="#prompts">サブエージェント起動プロンプトへ ↓</a>
+    </aside>
+  </div>
+</header>
+
+<div class="wrap layout">
+  <nav class="toc" aria-label="実装計画書の目次">
+    <h2>目次</h2>
+    <div>
+      <a href="#strategy"><span>01</span>並列化の設計原則</a>
+      <a href="#roster"><span>02</span>サブエージェント編成</a>
+      <a href="#repo"><span>03</span>リポジトリ・専有境界</a>
+      <a href="#waves"><span>04</span>Wave別実行工程 (DAG)</a>
+      <a href="#tracks"><span>05</span>各トラック詳細仕様</a>
+      <a href="#gates"><span>06</span>検証ゲート・差分試験</a>
+      <a href="#prompts"><span>07</span>エージェント起動指示書</a>
+    </div>
+  </nav>
+
+  <main id="main">
+    <!-- Section 01 -->
+    <section id="strategy" aria-labelledby="h-strategy">
+      <div class="sectionhead"><span class="num">01</span><h2 id="h-strategy">並列化の設計原則（なぜ短期間で破綻なく統合できるか）</h2></div>
+      <p class="lead">マルチエージェント並列開発における最大のボトルネックは「共有ファイルの編集競合」と「インターフェース解釈のズレ」である。本計画では、<strong>Wave 0で3つの機械可読な契約（型・SQL・OpenAPI）を凍結</strong>し、以降は<strong>6つのサブエージェント（SA-1〜SA-6）が互いに一切重ならない専有ディレクトリ内で並列実装</strong>する構造を採る。</p>
+      <div class="grid3">
+        <div class="card">
+          <h4>原則1：Contract-First（契約先行凍結）</h4>
+          <p>並列化の前に親エージェント（Orchestrator）が①台帳ドメイン型・JSONスキーマ、②HorizonDBテーブルDDL契約、③OpenAPI 3.1仕様を確定して読み取り専用化する。各サブエージェントは契約に対して実装・テストするため、後工程の結合手戻りを防ぐ。</p>
+        </div>
+        <div class="card">
+          <h4>原則2：排他的ディレクトリ所有権</h4>
+          <p>6つのサブエージェントはそれぞれ独立したディレクトリ（<code>formal/</code>, <code>db/</code>, <code>crates/</code>, <code>web/</code>, <code>infra/</code>, <code>migration/</code>）のみに書込み権限を持つ。同一ファイルへの同時編集が構造的に発生しない。</p>
+        </div>
+        <div class="card">
+          <h4>原則3：3者間オラクル自動照合</h4>
+          <p>人間の目視レビュー待ちを減らすため、SA-1が作る<strong>Lean 4実行可能オラクル</strong>、SA-3の<strong>Rustコア実装</strong>、SA-2の<strong>HorizonDB実機</strong>に同じランダム取引列を流し、出力と残高が100%一致することを自動結合ゲートとする。</p>
+        </div>
+      </div>
+      <div class="call"><strong>マルチテナント分離の実装方針（再確認）</strong>　本実装計画では、テナントごとに独立したHorizonDBクラスタ・Key Vault・VNet・Fabric Workspaceを展開する<strong>Deployment Stamps方式をデフォルト</strong>とし、単一クラスタ内で<code>FORCE ROW LEVEL SECURITY</code>と<code>TenantTx</code>ラッパーを用いる<strong>共有クラスタ＋RLS方式を選択可能</strong>なハイブリッド構成として最初から両対応で実装する。</div>
+    </section>
+
+    <!-- Section 02 -->
+    <section id="roster" aria-labelledby="h-roster">
+      <div class="sectionhead"><span class="num">02</span><h2 id="h-roster">サブエージェント編成と役割分担</h2></div>
+      <p class="lead">親エージェント（Lead Orchestrator）の統括のもと、実装を担う6つの専門サブエージェント（<code>general-purpose</code>）と、各Wave終了時に独立検証を行う3つの監査サブエージェント（<code>rubber-duck</code> / <code>code-review</code> / <code>security-review</code>）を編成する。</p>
+
+      <figure>
+        <div class="figbody">
+          <svg class="diagram" viewBox="0 0 840 330" role="img" aria-labelledby="dt-dag dd-dag" xmlns="http://www.w3.org/2000/svg">
+            <title id="dt-dag">Wave 0〜4における親エージェントと6並列サブエージェントの実行DAG</title>
+            <desc id="dd-dag">Wave 0で契約を凍結後、Wave 1〜2でSA-1〜SA-6が並列実行され、Wave 3で結合・移行・差分試験、Wave 4でセキュリティ・負荷・PITR監査を経て完了する。</desc>
+            <defs><marker id="arr-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#54776f"/></marker></defs>
+            <!-- Edges -->
+            <path class="edge" d="M168 165H218" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 52H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 97H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 142H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 187H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 232H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M472 277H530" marker-end="url(#arr-p)"/>
+            <path class="edge" d="M684 165H716" marker-end="url(#arr-p)"/>
+            <!-- Wave 0 -->
+            <g>
+              <rect x="12" y="95" width="156" height="140" rx="7" fill="#103c3d" stroke="#103c3d"/>
+              <text fill="#f3c27e" text-anchor="middle" class="sub" x="90" y="122">WAVE 0 (Day 1)</text>
+              <text fill="#ffffff" text-anchor="middle" class="title" x="90" y="146">親エージェント</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="90" y="170">① 型・JSON契約凍結</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="90" y="190">② DDL・RLS契約凍結</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="90" y="210">③ OpenAPI 3.1凍結</text>
+            </g>
+            <!-- Wave 1 & 2 Parallel Box -->
+            <rect x="222" y="14" width="250" height="302" rx="8" fill="#eef4ef" stroke="#9ab4a5" stroke-dasharray="5 3"/>
+            <text fill="#245247" text-anchor="middle" class="sub" font-weight="700" x="347" y="30">WAVE 1 (Day 2–4) &amp; WAVE 2 (Day 5–6)：6並列実装</text>
+            <g><rect x="234" y="36" width="226" height="36" rx="5" fill="#154e47"/><text fill="#fff" class="sub" font-weight="700" x="246" y="59">SA-1: Lean 4 形式証明・オラクル CLI</text></g>
+            <g><rect x="234" y="81" width="226" height="36" rx="5" fill="#215f78"/><text fill="#fff" class="sub" font-weight="700" x="246" y="104">SA-2: HorizonDB DDL・RLS・PII保護</text></g>
+            <g><rect x="234" y="126" width="226" height="36" rx="5" fill="#7d4616"/><text fill="#fff" class="sub" font-weight="700" x="246" y="149">SA-3: Rust 台帳API・TenantTx・Job</text></g>
+            <g><rect x="234" y="171" width="226" height="36" rx="5" fill="#523c7a"/><text fill="#fff" class="sub" font-weight="700" x="246" y="194">SA-4: 3層Web UI (SaaS/運営/会員PWA)</text></g>
+            <g><rect x="234" y="216" width="226" height="36" rx="5" fill="#2b6a46"/><text fill="#fff" class="sub" font-weight="700" x="246" y="239">SA-5: Bicep Stamp/RLS・Fabric・AI</text></g>
+            <g><rect x="234" y="261" width="226" height="36" rx="5" fill="#82312a"/><text fill="#fff" class="sub" font-weight="700" x="246" y="284">SA-6: Oracle移行・3者差分・負荷試験</text></g>
+            <!-- Wave 3 -->
+            <g>
+              <rect x="534" y="65" width="150" height="200" rx="7" fill="#f9ebcf" stroke="#b89258"/>
+              <text fill="#6e420c" text-anchor="middle" class="sub" font-weight="700" x="609" y="92">WAVE 3 (Day 7–8)</text>
+              <text fill="#1b4237" text-anchor="middle" class="title" x="609" y="116">結合・差分検証</text>
+              <text fill="#1b4237" text-anchor="middle" class="sub" x="609" y="142">Lean 4 ↔ Rust ↔ DB</text>
+              <text fill="#1b4237" text-anchor="middle" class="sub" x="609" y="162">10,000件ランダム照合</text>
+              <text fill="#1b4237" text-anchor="middle" class="sub" x="609" y="182">3層UI ↔ BFF ↔ API</text>
+              <text fill="#1b4237" text-anchor="middle" class="sub" x="609" y="202">Stamp / RLS 切替試験</text>
+              <text fill="#1b4237" text-anchor="middle" class="sub" x="609" y="222">Oracle移行リハーサル</text>
+            </g>
+            <!-- Wave 4 -->
+            <g>
+              <rect x="720" y="85" width="108" height="160" rx="7" fill="#154e47" stroke="#154e47"/>
+              <text fill="#f3c27e" text-anchor="middle" class="sub" font-weight="700" x="774" y="112">WAVE 4 (Day 9–10)</text>
+              <text fill="#ffffff" text-anchor="middle" class="title" x="774" y="136">監査・完了</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="774" y="160">security-review</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="774" y="180">code-review</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="774" y="200">300 cmd/s 負荷</text>
+              <text fill="#b5decf" text-anchor="middle" class="sub" x="774" y="220">PITR復旧演習</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption><span class="figtag">図 1</span>並列サブエージェント実行DAG。Wave 0で契約を凍結することで、Wave 1〜2の6トラックを待ち時間ゼロで同時進行させる。</figcaption>
+      </figure>
+
+      <div class="tablebox">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">ID / エージェント名</th>
+              <th scope="col">agent_type / mode</th>
+              <th scope="col">専有書込パス（他パス編集禁止）</th>
+              <th scope="col">主な成果物と責務</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><span class="badge">統括</span> <code>Lead Orchestrator</code></th>
+              <td>親エージェント<br>(Wave 0 / 統合管理)</td>
+              <td><code>contracts/**</code>, <code>docs/**</code><br>ルート <code>Cargo.toml</code>, <code>docker-compose.dev.yml</code>, <code>.github/**</code></td>
+              <td>Wave 0での機械可読契約（型・SQL契約・OpenAPI・差分試験プロトコル）とワークスペース骨格・ローカル検証コンテナの凍結、契約変更RFC管理、Wave間の Readiness Gate 判定。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa1">SA-1</span> <code>formal-verifier</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>formal/**</code></td>
+              <td>Lean 4によるポイント台帳状態遷移モデル、5大定理（保存則・FEFO決定性・部分返還上限と期限後即時失効・Clawback恒等式・冪等性）の形式証明、<code>diff-trace-protocol.json</code> 準拠のオラクルCLI（<code>lake exe loyalty-oracle</code>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa2">SA-2</span> <code>db-engineer</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>db/**</code></td>
+              <td><code>contracts/sql-contract.sql</code> を実装するHorizonDBマイグレーションDDL、月次／日次レンジパーティション、<code>campaign_budget_shard</code>、共有RLSポリシー（<code>FORCE RLS</code>・Fail-closed）、ワーカー用限定関数、PII別スキーマ＋PostgreSQL Anonymizer動的／静的マスキング定義。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa3">SA-3</span> <code>backend-rust</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>crates/**</code></td>
+              <td>純粋台帳エンジン（<code>loyalty-core</code>＋差分試験用 <code>core-oracle</code> CLI）、Axum業務API＆Control Plane API（全UIワークフロー・Key Vault AEAD PII復号／Crypto-shredding・ワンタイムQRトークン・AI/審査エンドポイントを含む）、<code>TenantTx</code>（Stamp/RLS両対応）、Outbox配信・失効Jobs（<code>loyalty-worker</code>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa4">SA-4</span> <code>frontend-ui</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>web/**</code></td>
+              <td><code>docs/loyalty-demo-app.html</code> をベースにした本番3層Web UI：①SaaS事業者ポータル（Stamp/RLSプロビジョニング）、②テナント運営ポータル（PIIマスク切替・AI回答・要審査決裁・Fabric試算）、③会員向けスマホPWA、テナント解決BFF（<code>web/bff</code>）、およびUI E2Eテスト（<code>web/e2e</code>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa5">SA-5</span> <code>infra-fabric-ai</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>infra/**</code></td>
+              <td>Bicepモジュール（デフォルト：<code>infra/bicep/deployment-stamp.bicep</code>／選択：<code>shared-rls.bicep</code>＋Control Plane連携用デプロイ出力JSON）、Microsoft Fabric OneLake Mirroring＆Copy Job還流（<code>infra/fabric</code>）、<code>azure_ai</code>＋<code>pg_diskann</code> RAG関数群（<code>infra/ai</code>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge sa6">SA-6</span> <code>migration-qa</code></th>
+              <td><code>general-purpose</code><br>(<code>background</code>)</td>
+              <td><code>migration/**</code><br><code>tests/**</code></td>
+              <td>Oracle 19c互換スキーマ・PL/SQL暗黙仕様抽出・新台帳組立（旧業務ID引継ぎ＆移行分Outbox抑止<code>outbox_watermark_seq</code>対応）・AI例外クラスタリング（<code>migration/oracle</code>）、3者間差分テストハーネス（<code>tests/diff-harness</code>）、k6負荷・RLS越境ペネトレーション試験（<code>tests/load</code>, <code>tests/penetration</code>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="badge">監査</span> <code>rubber-duck</code> / <code>code-review</code> / <code>security-review</code></th>
+              <td>専門監査エージェント<br>(各Wave末に<code>sync</code>起動)</td>
+              <td>読取専用（Read-only）</td>
+              <td>Wave 0の契約整合性レビュー（<code>rubber-duck</code>）、Wave 2–3のロック順序・境界値バグ検出（<code>code-review</code>）、Wave 4のテナント越境・PII漏洩・特権昇格検査（<code>security-review</code>）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 03 -->
+    <section id="repo" aria-labelledby="h-repo">
+      <div class="sectionhead"><span class="num">03</span><h2 id="h-repo">リポジトリ構造と排他的所有権マップ</h2></div>
+      <p class="lead">並列実行中のサブエージェントが互いの成果物を上書きしないよう、以下のディレクトリツリーをWave 0で作成し、各サブエージェントの書込みスコープを物理的に分離する。</p>
+      <pre><code>loyalty-framework/
+├── Cargo.toml / docker-compose.dev.yml / .github/  # [Wave 0: 親エージェントが構成・凍結]
+├── contracts/                  # [Wave 0: 親エージェントが凍結 / 全SAはRead-Only]
+│   ├── domain-schema.json      # ウォレット・ロット・取引コマンド・イベント・旧Oracle移行規則フィクスチャ
+│   ├── sql-contract.sql        # 全テーブル列名・型・複合主キー・RLS関数・AI/FabricステージングI/F契約
+│   ├── openapi-loyalty-v1.yaml # 業務・運営・会員API (付与/利用/返品/調整/QR/PII復号/AI回答/審査決裁)
+│   ├── openapi-cp-v1.yaml      # SaaS Control Plane API (テナント登録・Deployment Stamp/RLS配備状態・出力JSON契約)
+│   └── diff-trace-protocol.json# 3者間差分試験プロトコル (注入時刻tx_time・wallet_seq順正規化・エラーコード規定)
+├── formal/                     # [SA-1 専有] Lean 4 形式検証プロジェクト
+│   └── LoyaltySpec/            # State.lean, Theorems.lean, OracleMain.lean (lake exe loyalty-oracle)
+├── db/                         # [SA-2 専有] HorizonDB スキーマ・RLS・PII保護
+│   ├── migrations/             # 001_ledger.sql, 002_partitions.sql, 003_rls.sql, 004_pii_anon.sql
+│   ├── seed/                   # 合成テナント(Stamp/RLS)・標準サンプル会員データ
+│   └── tests/                  # pgTAP / RLS越境拒否テスト・パーティションDROP検証
+├── crates/                     # [SA-3 専有] Rust ワークスペース
+│   ├── loyalty-core/           # 純粋決定論エンジン + proptest + bin/core-oracle (差分試験アダプタ)
+│   ├── loyalty-api/            # Axum API + TenantTx (Stamp/RLS両対応) + Key Vault AEAD PII保護 + 注入時計対応
+│   └── loyalty-worker/         # Outbox Fair-Queuing 配信 (outbox_watermark_seq対応) + 期限失効バッチJob
+├── web/                        # [SA-4 専有] 3層マルチテナントWeb UI &amp; BFF &amp; UI E2E
+│   ├── bff/                    # テナント解決ルーター (control_plane.tenant_registry参照 → Stamp URL / RLSヘッダ)
+│   ├── control-plane/          # ① SaaS事業者ポータル (テナント管理・Deployment Stamp[標準]/RLS展開)
+│   ├── tenant-admin/           # ② テナント運営ポータル (PII動的マスク・AI回答・review_case決裁・Fabric試算)
+│   ├── member-app/             # ③ 会員向けポイントウォレットWebアプリ (スマホPWA・期限別内訳・ワンタイムQR)
+│   └── e2e/                    # Playwright 3層UIシナリオテスト (モックBFFおよび実API切替対応)
+├── infra/                      # [SA-5 専有] Azure Bicep &amp; Microsoft Fabric &amp; AI定義
+│   ├── bicep/                  # main.bicep, modules/deployment-stamp.bicep (標準), modules/shared-rls.bicep
+│   ├── fabric/                 # onelake-mirroring.json, copyjob-tier-return.json, onelake-rls.sql
+│   └── ai/                     # 005_ai_diskann.sql (azure_ai + pg_diskann RAG関数・プロンプト定義)
+├── migration/                  # [SA-6 専有] Oracle 19c 移行・照合・例外クラスタリング
+│   └── oracle/                 # legacy_staging.sql, build_ledger_job.sql (旧業務ID引継ぎ・Outbox抑止), reconcile_lots.sql
+├── tests/                      # [SA-6 専有] 3者間差分試験・負荷試験・テナント分離ペネトレーション試験
+│   ├── diff-harness/           # Lean 4 Oracle ↔ Rust core-oracle ↔ HorizonDB API 10,000件差分ランナー
+│   ├── load/                   # k6_stamp_300tps.js, k6_hot_wallet_20x.js
+│   └── penetration/            # Cross-tenant RLS Fail-closed &amp; Stamp Network/MI Isolation 検証スイート
+└── docs/                       # [親エージェント管理] 設計書・デモUIひな形・本実装計画書
+    ├── loyalty-system-design.html
+    ├── loyalty-demo-app.html
+    └── implementation-plan.html</code></pre>
+    </section>
+
+    <!-- Section 04 -->
+    <section id="waves" aria-labelledby="h-waves">
+      <div class="sectionhead"><span class="num">04</span><h2 id="h-waves">Wave別実行工程とインタラクティブ進捗ボード</h2></div>
+      <p class="lead">全体工程を5つのWave（Wave 0〜Wave 4）に区切る。各Waveのタスクと担当サブエージェント、完了判定条件（Gate）を以下のボードでフィルタリングして確認できる。</p>
+
+      <div class="board" role="region" aria-label="Wave・サブエージェント別タスクフィルタ">
+        <div class="boardbar">
+          <div class="filtergroup" id="wave-filters" role="group" aria-label="Waveで絞り込み">
+            <button type="button" data-wave="all" aria-pressed="true">全Wave表示</button>
+            <button type="button" data-wave="W0" aria-pressed="false">Wave 0 (契約凍結)</button>
+            <button type="button" data-wave="W1" aria-pressed="false">Wave 1 (コア6並列)</button>
+            <button type="button" data-wave="W2" aria-pressed="false">Wave 2 (AI/Fabric/UI結合)</button>
+            <button type="button" data-wave="W3" aria-pressed="false">Wave 3 (差分試験・移行)</button>
+            <button type="button" data-wave="W4" aria-pressed="false">Wave 4 (監査・負荷・PITR)</button>
+          </div>
+          <div class="filtergroup" id="sa-filters" role="group" aria-label="担当エージェントで絞り込み">
+            <button type="button" data-sa="all" aria-pressed="true">全担当</button>
+            <button type="button" data-sa="Lead" aria-pressed="false">親 (Lead)</button>
+            <button type="button" data-sa="SA-1" aria-pressed="false">SA-1 (Lean 4)</button>
+            <button type="button" data-sa="SA-2" aria-pressed="false">SA-2 (DB/RLS)</button>
+            <button type="button" data-sa="SA-3" aria-pressed="false">SA-3 (Rust API)</button>
+            <button type="button" data-sa="SA-4" aria-pressed="false">SA-4 (3層Web UI)</button>
+            <button type="button" data-sa="SA-5" aria-pressed="false">SA-5 (Bicep/Fabric/AI)</button>
+            <button type="button" data-sa="SA-6" aria-pressed="false">SA-6 (移行/QA)</button>
+          </div>
+        </div>
+        <div class="boardbody">
+          <div class="tablebox" style="margin:0">
+            <table id="plan-task-table">
+              <thead>
+                <tr>
+                  <th scope="col">Wave / 日程</th>
+                  <th scope="col">担当</th>
+                  <th scope="col">並列実装タスクと対象パス</th>
+                  <th scope="col">完了判定ゲート（自動検証コマンド）</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-wave="W0" data-sa="Lead">
+                  <th scope="row">Wave 0<br><span class="mono">Day 1</span></th>
+                  <td><strong>親 (Lead)</strong></td>
+                  <td><code>contracts/</code> 5種（JSON型、<code>sql-contract.sql</code>［全列名・主キー・RLS/ワーカー/AI関数シグネチャ］、OpenAPI 2種、<code>diff-trace-protocol.json</code>）と <code>docker-compose.dev.yml</code>（PG17＋モックAI/Fabric）の凍結。</td>
+                  <td><code>rubber-duck</code> エージェントによる契約整合性レビュー完了・ローカル検証DBコンテナ起動確認。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-1">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa1">SA-1</span></td>
+                  <td><code>formal/LoyaltySpec/</code> 実装：FEFO充当全順序 <code>(expires_at, earned_at, lot_id)</code>、LIFO部分返還、期限後即時失効（<code>+x / -x</code>）、Clawback状態遷移の定義と定理①〜③の形式証明。</td>
+                  <td><code>lake build</code> が <code>sorry</code> ゼロで成功し、第4章の6ステップを厳密に再現すること。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-2">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa2">SA-2</span></td>
+                  <td><code>db/migrations/001..004.sql</code> 実装：<code>sql-contract.sql</code> 準拠の台帳・ロット・<code>campaign_budget_shard</code>・月次／日次パーティション、共有RLSポリシー（<code>FORCE RLS</code>・Fail-closed）、PIIスキーマ分離とPostgreSQL Anonymizer動的／静的マスキング。</td>
+                  <td>ローカル検証DBへのDDL適用成功、<code>pgTAP</code> で <code>app.tenant_id</code> 未設定時の0行返却・越境書込拒否が合格。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-3">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa3">SA-3</span></td>
+                  <td><code>crates/loyalty-core</code> ＆ <code>loyalty-api</code> 実装：純粋台帳エンジン＋<code>core-oracle</code> CLI、<code>wallet</code>行の<code>SELECT ... FOR UPDATE</code>直列化、同期失効50ロット上限、<code>TenantTx</code>（Stamp接続／RLS切替）、Key Vault AEAD PII復号・ワンタイムQR発行API。</td>
+                  <td><code>cargo test --workspace</code> 全件合格、単一会員への並行20要求で負残高・二重消費0件。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-4">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa4">SA-4</span></td>
+                  <td><code>web/</code> 3層UI実装：<code>docs/loyalty-demo-app.html</code> を継承し、OpenAPI契約モックに対して①SaaS事業者ポータル（Stamp/RLS作成）、②テナント運営ポータル（PIIマスク・AI回答・審査・試算）、③会員向けスマホPWAとBFFを構築。</td>
+                  <td><code>web/e2e</code> のPlaywrightテストでモックBFFに対する3画面の状態遷移とレスポンシブ表示が全件合格。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-5">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa5">SA-5</span></td>
+                  <td><code>infra/bicep/</code> 実装：デフォルトの <code>deployment-stamp.bicep</code>（専用HorizonDB Writer+Reader、Key Vault CMK、Managed Identity、VNet）と選択式の <code>shared-rls.bicep</code>、およびControl Plane連携用デプロイ出力JSON定義を作成。</td>
+                  <td><code>az bicep build</code> ＆リンター検証エラー0件、<code>isolationMode</code> パラメータでStamp/RLS切替可能。</td>
+                </tr>
+                <tr data-wave="W1" data-sa="SA-6">
+                  <th scope="row">Wave 1<br><span class="mono">Day 2–4</span></th>
+                  <td><span class="badge sa6">SA-6</span></td>
+                  <td><code>migration/oracle/</code> ＆ <code>tests/diff-harness/</code> 実装：Oracle 19c互換スキーマ、新台帳組立SQLジョブ（旧業務ID引継ぎ＋移行分Outbox抑止 <code>outbox_watermark_seq</code>）、および <code>diff-trace-protocol.json</code> 準拠のランダム取引生成器を実装。</td>
+                  <td>合成Oracleデータのロードから期限別期首ロット生成・突合SQLがローカル検証DB上で完走すること。</td>
+                </tr>
+                <tr data-wave="W2" data-sa="SA-1">
+                  <th scope="row">Wave 2<br><span class="mono">Day 5–6</span></th>
+                  <td><span class="badge sa1">SA-1</span></td>
+                  <td>定理④（Clawback会計恒等式）と定理⑤（冪等性）のLean 4証明完了、および <code>diff-trace-protocol.json</code> 入出力に対応する <code>lake exe loyalty-oracle</code> のビルド。</td>
+                  <td>全5定理が <code>sorry</code> なしで証明完了、JSON標準入出力で1万取引を1秒以内に決定論的評価。</td>
+                </tr>
+                <tr data-wave="W2" data-sa="SA-3">
+                  <th scope="row">Wave 2<br><span class="mono">Day 5–6</span></th>
+                  <td><span class="badge sa3">SA-3</span></td>
+                  <td><code>crates/loyalty-worker</code> ＆ AI/Control Plane API接続：リース付きOutbox配信（<code>outbox_watermark_seq</code> 以降のFair Queuing配信）、ジッター付き失効Job、運営調整API（Confidential Ledger監査送信）、Control Planeテナント登録表連携。</td>
+                  <td>ワーカー強制終了からのリース期限後再送テスト合格、移行水位線以前のイベント未配信を確認。</td>
+                </tr>
+                <tr data-wave="W2" data-sa="SA-5">
+                  <th scope="row">Wave 2<br><span class="mono">Day 5–6</span></th>
+                  <td><span class="badge sa5">SA-5</span></td>
+                  <td><code>infra/fabric/</code> ＆ <code>infra/ai/005_ai_diskann.sql</code> 実装：OneLake Mirroring構成（PII表除外＋共有RLS時のOneLake Security）、Copy Job還流関数、<code>azure_ai</code>＋<code>pg_diskann</code>（<code>tenant_id</code> Advanced Filtering）によるAI回答・規則DSL試算SQL。</td>
+                  <td><code>pg_diskann</code> 検索で他テナントの規約チャンクが混入しないこと、Copy Jobステージング反映の冪等性確認。</td>
+                </tr>
+                <tr data-wave="W2" data-sa="SA-4">
+                  <th scope="row">Wave 2<br><span class="mono">Day 5–6</span></th>
+                  <td><span class="badge sa4">SA-4</span></td>
+                  <td><code>web/bff/</code> と実API（SA-3/SA-2/SA-5）の結合：SaaSポータルでのテナント作成→Stamp/RLSルーティング切替→会員Webアプリでの購買・返品→テナント運営ポータルでのAI回答・<code>review_case</code>決裁を一気通貫で接続。</td>
+                  <td><code>web/e2e</code> のPlaywrightテストが実API＋DBバックエンドに対して全シナリオ合格。</td>
+                </tr>
+                <tr data-wave="W3" data-sa="SA-6">
+                  <th scope="row">Wave 3<br><span class="mono">Day 7–8</span></th>
+                  <td><span class="badge sa6">SA-6</span></td>
+                  <td><strong>3者間差分試験（Lean 4 <code>loyalty-oracle</code> ↔ Rust <code>core-oracle</code> ↔ HorizonDB <code>loyalty-api</code>）</strong>の10,000シード実行（注入時刻 <code>tx_time</code> 固定・<code>wallet_seq</code> 確定順比較）、およびOracle 19cオフラインDMS移行リハーサル実施。</td>
+                  <td>10,000シードで3者間の残高・ロット内訳・応答コードの不一致 <strong>0件</strong>、移行照合差分 <strong>0件</strong>。</td>
+                </tr>
+                <tr data-wave="W4" data-sa="Lead">
+                  <th scope="row">Wave 4<br><span class="mono">Day 9–10</span></th>
+                  <td><strong>全SA + 監査</strong></td>
+                  <td>1スタンプ300 cmd/s負荷試験、ホットウォレット20並列競合試験、テナント越境ペネトレーション試験、PITR復旧＆再送突合訓練、および <code>code-review</code> / <code>security-review</code> エージェントによる最終監査。</td>
+                  <td>書込p95 ≦ 300ms、Outbox滞留 ≦ 60s、High/Critical脆弱性0件、本番リリース承認。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 05 -->
+    <section id="tracks" aria-labelledby="h-tracks">
+      <div class="sectionhead"><span class="num">05</span><h2 id="h-tracks">各トラックの重要実装仕様（サブエージェント必読ガードレール）</h2></div>
+      <p class="lead">各サブエージェントが自律的に判断・実装できるよう、設計書（v1.2）で確定した技術仕様の要点をトラック別に明記する。</p>
+
+      <div class="grid2">
+        <div class="card">
+          <h4><span class="badge sa1">SA-1</span> Lean 4 形式仕様とRefinement Mapping</h4>
+          <p>ロット集合に対するFEFO充当は <code>(expires_at, earned_at, lot_id)</code> の辞書式全順序で定義し、非決定性を排除する。部分返還は元充当リストの逆順（LIFO）とし、返還時刻 <code>t &gt;= lot.expires_at</code> の場合は同一ステップ内で <code>+x</code>（返還）と <code>-x</code>（即時失効）の双方を生成して <code>availableBalance(t)</code> が不変であることを定理として証明する。</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge sa2">SA-2</span> PII保護・パーティション・ハイブリッド分離</h4>
+          <p>台帳表は <code>member_pseudo_id</code> のみを持つ。PIIスキーマはアプリ層AEAD暗号化＋HMAC-SHA256ブラインドインデックスとし、CSロールにはPostgreSQL Anonymizer動的マスキングを適用。<code>ledger_tx</code> / <code>lot_entry</code> は月次、<code>command_result</code> / <code>outbox</code> は日次レンジパーティションとし、古いパーティションを <code>DROP PARTITION</code> で即時解放してNVMeキャッシュを守る。</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge sa3">SA-3</span> Rust API・予算シャード・ロック直列化</h4>
+          <p>全書込トランザクションは最初に <code>wallet</code> 行を <code>SELECT ... FOR UPDATE</code> でロックし、DBの並行実行をLean 4の逐次モデルへ帰着させる。全社上限付きキャンペーンは <code>campaign_budget_shard</code>（<code>hash(wallet_id) % 128</code>）の該当シャードのみを減算してホットスポットを防ぐ。共有RLSモード時は型安全ラッパー <code>TenantTx</code> で <code>SET LOCAL app.tenant_id</code> を強制する。</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge sa4">SA-4</span> 3層Web UI（SaaS・テナント運営・会員アプリ）</h4>
+          <p><code>docs/loyalty-demo-app.html</code> のUI構造と状態モデルをそのまま継承し、①SaaS事業者ポータル（テナント作成・デフォルトDeployment Stamps／選択RLSの指定）、②テナント運営ポータル（PIIマスク切替・AI回答生成・<code>review_case</code>決裁・Fabric事前試算）、③会員向けスマホWebアプリ（期限バケット内訳・QR・充当明細）を実装する。</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge sa5">SA-5</span> Bicep Stamps・Fabric Mirroring・内蔵AI</h4>
+          <p>Bicepは <code>isolationMode: 'DeploymentStamp' | 'SharedRls'</code>（デフォルトは <code>DeploymentStamp</code>）を受け取る。Fabric連携は非PII台帳をOneLakeへMirroringし、ランク集計・不正スコアをCopy JobでHorizonDBステージング表へ還流する。<code>pg_diskann</code> 索引には <code>tenant_id</code> フィルタを必須化する。</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge sa6">SA-6</span> Oracle 19c 移行・AI例外分析・差分試験</h4>
+          <p>VS Code PostgreSQL拡張とAIで旧PL/SQLから端数・月末失効の暗黙仕様を抽出してテスト化し、Azure DMSオフライン移行後に新台帳を組立てる。不一致レコードはAIで原因パターン別に自動クラスタリングする。CIではLean 4・Rust・HorizonDBの3者間差分試験を回す。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 06 -->
+    <section id="gates" aria-labelledby="h-gates">
+      <div class="sectionhead"><span class="num">06</span><h2 id="h-gates">品質ゲートと専門レビューエージェントの投入タイミング</h2></div>
+      <p class="lead">実装サブエージェント（SA-1〜SA-6）自身のテストに加え、独立したコンテキストを持つレビュー専門サブエージェントを3つのチェックポイントで投入する。</p>
+      <ol class="flow">
+        <li>
+          <strong>Gate 1（Wave 0 完了時）：<code>rubber-duck</code> サブエージェントによる契約・境界レビュー</strong>
+          OpenAPI 3.1、SQL DDL、Lean 4の型定義に不整合がないか（特に64ビット整数精度、タイムゾーン境界、冪等キーのスコープ、Deployment Stampsと共有RLSの切替パラメータ）を検査してから6並列実装を解禁する。
+        </li>
+        <li>
+          <strong>Gate 2（Wave 3 完了時）：<code>code-review</code> サブエージェント＋3者間差分試験10,000シード</strong>
+          SA-1（Lean 4）、SA-3（Rust）、SA-2（HorizonDB）を結合した差分試験ハーネスで10,000件のランダム取引列（同時利用・部分返品・期限経過後返還・Clawback・再送）を実行し、不一致0件を確認した上で <code>code-review</code> エージェントでロック順序とエラーハンドリングを検査する。
+        </li>
+        <li>
+          <strong>Gate 3（Wave 4 完了時）：<code>security-review</code> サブエージェント＋負荷・PITR復旧監査</strong>
+          共有RLSモードでの <code>app.tenant_id</code> 未設定Fail-closed、横断ワーカーの権限境界、Deployment Stamps間のネットワーク／MI分離、PII暗号化と動的マスキング、OneLake MirroringからのPII除外、手動訂正（<code>/v1/adjustments</code>）の職務分掌と外部不変ログ送信を <code>security-review</code> エージェントで網羅的に監査する。
+        </li>
+      </ol>
+    </section>
+
+    <!-- Section 07 -->
+    <section id="prompts" aria-labelledby="h-prompts">
+      <div class="sectionhead"><span class="num">07</span><h2 id="h-prompts">並列サブエージェント起動指示書（実行用プロンプトテンプレート）</h2></div>
+      <p class="lead">親エージェントが <code>task</code> ツール（<code>mode: "background"</code>）で6つのサブエージェントを同時起動する際に渡す、スコープ・専有パス・完了条件を明示した指示書テンプレート。下のボタンで各サブエージェントの指示書を切り替え・コピーできる。</p>
+
+      <div class="board" role="region" aria-label="サブエージェント起動プロンプト切替">
+        <div class="boardbar">
+          <div class="filtergroup" id="prompt-tabs" role="tablist" aria-label="サブエージェント選択">
+            <button type="button" role="tab" data-ptab="SA-1" aria-pressed="true">SA-1: Lean 4 形式検証</button>
+            <button type="button" role="tab" data-ptab="SA-2" aria-pressed="false">SA-2: HorizonDB / RLS / PII</button>
+            <button type="button" role="tab" data-ptab="SA-3" aria-pressed="false">SA-3: Rust 台帳API / Worker</button>
+            <button type="button" role="tab" data-ptab="SA-4" aria-pressed="false">SA-4: 3層Web UI / BFF</button>
+            <button type="button" role="tab" data-ptab="SA-5" aria-pressed="false">SA-5: Bicep / Fabric / AI</button>
+            <button type="button" role="tab" data-ptab="SA-6" aria-pressed="false">SA-6: Oracle移行 / 差分試験</button>
+          </div>
+          <button type="button" class="btn" id="btn-copy-prompt" style="background:#e5ac5e;color:#103c3d;border-color:#e5ac5e">このプロンプトをコピー</button>
+        </div>
+        <div class="boardbody">
+          <div id="prompt-meta" style="font-size:13px;color:#234e44;font-weight:600"></div>
+          <div class="promptbox" id="prompt-display"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      会員ポイント・ロイヤルティシステム 並列サブエージェント短期実装計画書　·　v1.0　·　<a href="loyalty-system-design.html">システム設計書 (v1.2)</a>　·　<a href="loyalty-demo-app.html">3層デモWeb UIひな形</a>
+    </footer>
+  </main>
+</div>
+
+<script>
+(() => {
+  let selectedWave = 'all';
+  let selectedSa = 'all';
+  const waveBtns = document.querySelectorAll('#wave-filters button');
+  const saBtns = document.querySelectorAll('#sa-filters button');
+  const rows = document.querySelectorAll('#plan-task-table tbody tr');
+
+  function updateTableFilter() {
+    rows.forEach(r => {
+      const wMatch = selectedWave === 'all' || r.dataset.wave === selectedWave;
+      const sMatch = selectedSa === 'all' || r.dataset.sa === selectedSa;
+      r.style.display = (wMatch && sMatch) ? '' : 'none';
+    });
+  }
+
+  waveBtns.forEach(btn => btn.addEventListener('click', () => {
+    selectedWave = btn.dataset.wave;
+    waveBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    updateTableFilter();
+  }));
+
+  saBtns.forEach(btn => btn.addEventListener('click', () => {
+    selectedSa = btn.dataset.sa;
+    saBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    updateTableFilter();
+  }));
+
+  const prompts = {
+    'SA-1': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa1-formal-verifier" | 専有パス: formal/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第3章・第4章・第9章) および contracts/ (domain-schema.json, diff-trace-protocol.json) に従い、Lean 4による会員ポイント台帳の形式仕様・5大定理の証明・差分試験用JSONオラクルCLIを実装せよ。
+
+[Exclusive Write Scope]
+formal/** のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. ロット集合に対するFEFO充当を (expires_at, earned_at, lot_id) の全順序で定義し、残高不足時は全量拒否とせよ。
+2. 部分返還は元充当明細の逆順（LIFO）とし、返還時刻 t >= expires_at の場合は同一トランザクションで返還(+x)と即時失効(-x)を記録せよ。
+3. 以下の5定理を sorry なしで形式証明せよ：
+   - ① lot_conservation_and_nonneg (各ロット残数 >= 0 かつ ウォレット残高 == ∑ロット残数)
+   - ② fefo_deterministic_and_unexpired (充当結果の一意性と期限切れロット不消費)
+   - ③ partial_refund_bounded_and_post_exp_neutral (∑refunded <= |alloc| かつ期限後返還時の利用可能残高不変)
+   - ④ clawback_accounting_identity (取消目標額 == 未使用取消 + 既失効相殺 + review_case計上額)
+   - ⑤ idempotency (step(s, c) = (s', r) -> step(s', c) = (s', r))
+4. contracts/diff-trace-protocol.json に準拠し、標準入力から取引コマンド列JSON（注入時刻 tx_time 付き）を受け取り、各ステップ後のロット残数と正規化応答を出力する lake exe loyalty-oracle を実装し、lake build が成功することを確認せよ。`
+    },
+    'SA-2': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa2-db-engineer" | 専有パス: db/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第2章・第3章・第7章) および contracts/sql-contract.sql に従い、Azure HorizonDB向けのマイグレーションDDL、レンジパーティション、共有RLSポリシー、PII保護・動的マスキング定義を実装せよ。
+
+[Exclusive Write Scope]
+db/** のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. contracts/sql-contract.sql のテーブル・列・複合主キー・関数シグネチャに厳密に従い、program, rule_version, membership_tier, campaign_rule, campaign_budget_shard (hash(wallet_id)%N バケット), member (member_pseudo_idのみ), wallet, point_lot (FEFO部分索引 WHERE remaining_points > 0), ledger_tx, lot_entry, command_result, outbox (outbox_watermark_seq 対応), return_line, review_case, control_plane.tenant_registry を定義せよ。
+2. ledger_tx / lot_entry は月次レンジパーティション、command_result / outbox は日次レンジパーティションとし、OneLake Mirroring対応の複合主キーと古いパーティションの DROP PARTITION 手順を含めよ。
+3. 選択式の共有クラスタ＋RLS方式向けに ENABLE / FORCE ROW LEVEL SECURITY と current_setting('app.tenant_id', true) によるFail-closedポリシー、および横断ワーカー用の対象 (tenant_id, wallet_id) 取得限定関数を実装せよ。
+4. PII保持用別スキーマ（AEAD暗号化列＋HMACブラインドインデックス列）と PostgreSQL Anonymizer によるCSロール向け動的マスキングルール・pgTAP検証テストを実装せよ。`
+    },
+    'SA-3': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa3-backend-rust" | 専有パス: crates/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第3章・第5章・第6章・第7章) および contracts/ (openapi-loyalty-v1.yaml, openapi-cp-v1.yaml, sql-contract.sql, diff-trace-protocol.json) に従い、Rust (Axum + SQLx) による決定論的ポイント台帳エンジン、業務/運営/Control Plane API、TenantTx、Outbox/失効ワーカーを実装せよ。
+
+[Exclusive Write Scope]
+crates/** のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. loyalty-core: Lean 4仕様と1対1に対応する純粋状態遷移関数（付与・FEFO利用・LIFO部分返還・期限後同時失効・Clawback・予算シャード選択）、proptest、および diff-trace-protocol.json 準拠の bin/core-oracle を実装せよ。
+2. loyalty-api: OpenAPI契約に定義された全エンドポイント（POST /v1/earns, /v1/redemptions, /v1/returns, /v1/adjustments, GET /v1/wallets/{id}, GET /v1/transactions/{id}, POST /v1/wallets/{id}/qr-token, POST /v1/reviews/{id}/resolve, POST /v1/ai/cs-draft, POST /v1/ai/campaign-sim, POST /v1/members/{id}/pii-decrypt, および /control-plane/v1/tenants）を実装せよ。
+   - 全ての書込は wallet 行の SELECT ... FOR UPDATE で直列化し、同期失効記帳は最大50ロットでチャンク制限せよ。テスト時は注入ヘッダ X-Debug-Tx-Time をサポートせよ。
+   - Deployment Stamps方式（デフォルト：control_plane.tenant_registry のStamp接続先解決）と共有クラスタ＋RLS方式（選択可：SET LOCAL app.tenant_id を強制する TenantTx ラッパー）の両方をサポートせよ。
+3. loyalty-worker: outbox_watermark_seq 以降のイベントのみをテナント別 Fair Queuing で配信する Outbox ワーカーと、ジッター付き期限失効バッチJobを実装し、cargo test --workspace で全テスト通過を確認せよ。`
+    },
+    'SA-4': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa4-frontend-ui" | 専有パス: web/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第6章)、docs/loyalty-demo-app.html、および contracts/ (openapi-loyalty-v1.yaml, openapi-cp-v1.yaml) に従い、マルチテナントSaaSの3層Web UI（①SaaS事業者ポータル、②テナント運営ポータル、③会員向けポイントウォレットWebアプリ）、テナント解決BFF、およびUI E2Eテストを実装せよ。
+
+[Exclusive Write Scope]
+web/** のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. ① SaaS事業者ポータル (web/control-plane): テナント一覧、新規テナント作成（デフォルト: Deployment Stamps / 選択可: 共有クラスタ＋RLS）、Bicep/RLS設定プレビュー、HorizonDB/Fabric Mirroring監視、テナント分離検証UI。
+2. ② テナント運営ポータル (web/tenant-admin): ロール別PII表示切替（CS向けAnonymizer動的マスク vs 特権監査AEAD復号＋Confidential Ledger記録）、会員ロット別残高・wallet_seq台帳照会、azure_ai+pg_diskannによる根拠付きAI回答ドラフト生成、未回収Clawbackの review_case 決裁、AIキャンペーン規則生成＆Fabric事前試算UI。
+3. ③ 会員向けWebアプリ (web/member-app): モバイルファーストPWA（利用可能残高、会員ランク、有効期限バケット別内訳バー、ワンタイム会員証バーコード/QR、充当・返還明細ドロワー）およびデモ用POS/EC/基準時刻シミュレータ。
+4. web/bff および web/e2e: テナントIDに応じて専用Deployment Stampエンドポイントまたは共有RLSヘッダへルーティングするBFF層と、Playwright E2Eテストを実装せよ。`
+    },
+    'SA-5': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa5-infra-fabric-ai" | 専有パス: infra/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第2章・第7章) および contracts/ (sql-contract.sql, openapi-cp-v1.yaml) に従い、Deployment Stamps方式（デフォルト）と共有クラスタ＋RLS方式（選択可）の2通りを展開できるBicepテンプレート、Microsoft Fabric連携定義、およびHorizonDB内蔵AI (azure_ai + pg_diskann) SQL定義を実装せよ。
+
+[Exclusive Write Scope]
+infra/** (infra/bicep/**, infra/fabric/**, infra/ai/**) のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. infra/bicep: isolationMode パラメータ（デフォルト 'DeploymentStamp'、選択 'SharedRls'）を持ち、専用HorizonDBクラスタ（Writer + 最大15 Reader）、Container Apps (API + Jobs)、Key Vault (CMK)、User-Assigned Managed Identity、VNet/Private Endpoint を展開し、Control Plane APIが読み取る標準デプロイ出力JSONを生成するモジュールを作成せよ。
+2. infra/fabric: 非PII台帳テーブルをOneLakeへ非同期複製する Database Mirroring 定義（共有RLS時は OneLake Security RLS/CLS 定義を含む）と、Fabric上のランク集計・不正スコアをHorizonDBステージング表へ戻す Copy Job 定義を作成せよ。
+3. infra/ai: contracts/sql-contract.sql のシグネチャに従い、azure_ai (ai.embed, ai.generate) と pg_diskann (tenant_id Advanced Filtering) を用いた①問合せ回答ドラフト生成、②自然言語からのキャンペーンDSL変換、③review_case 不正リスク要約のSQL関数（005_ai_diskann.sql）を実装せよ。`
+    },
+    'SA-6': {
+      meta: 'agent_type: "general-purpose" | mode: "background" | name: "sa6-migration-qa" | 専有パス: migration/**, tests/**',
+      text: `[Goal]
+docs/loyalty-system-design.html (第8章・第9章) および contracts/ (sql-contract.sql, diff-trace-protocol.json) に従い、Oracle 19cからの移行・台帳再構築・照合パイプライン、Lean 4×Rust×HorizonDBの3者間差分テストハーネス、および高負荷・ペネトレーション試験スイートを実装せよ。
+
+[Exclusive Write Scope]
+migration/** および tests/** のみ編集可（他ディレクトリはRead-Only）。
+
+[Requirements]
+1. migration/oracle/: Oracle 19c互換ステージングDDL、旧PL/SQLからの暗黙仕様抽出スクリプト、PostgreSQL Anonymizerによるリハーサル用静的マスキング、旧業務IDを command_result / ledger_tx に引き継ぎつつ移行分の外部通知を outbox_watermark_seq で抑止する新台帳組立SQL、会員×制度×有効期限別の全件突合SQL、およびAI例外クラスタリングスクリプトを実装せよ。
+2. tests/diff-harness/: contracts/diff-trace-protocol.json に準拠し、①SA-1の Lean 4 (lake exe loyalty-oracle)、②SA-3の Rust (core-oracle)、③SA-3+SA-2の実DB経路 (loyalty-api + HorizonDB/PG17、注入時刻 X-Debug-Tx-Time 使用、確定 wallet_seq 順および失効Job適用後比較) に同一のランダム取引列10,000シードを入力し、残高・ロット内訳・応答の完全一致を検証するハーネスを実装せよ。
+3. tests/load/ および tests/penetration/: 1スタンプ300 cmd/sの持続負荷試験、単一ホットウォレット20並列同時利用試験（二重消費0件・負残高0件）、および共有RLS未設定Fail-closed／Stamp境界の越境拒否検証スイートを実装せよ。`
+    }
+  };
+
+  let currentPtab = 'SA-1';
+  const ptabBtns = document.querySelectorAll('#prompt-tabs button');
+  const promptMeta = document.getElementById('prompt-meta');
+  const promptDisplay = document.getElementById('prompt-display');
+  const copyBtn = document.getElementById('btn-copy-prompt');
+
+  function renderPrompt() {
+    const item = prompts[currentPtab];
+    promptMeta.textContent = item.meta;
+    promptDisplay.textContent = item.text;
+  }
+
+  ptabBtns.forEach(btn => btn.addEventListener('click', () => {
+    currentPtab = btn.dataset.ptab;
+    ptabBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    renderPrompt();
+  }));
+
+  copyBtn.addEventListener('click', () => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(prompts[currentPtab].text);
+      copyBtn.textContent = 'コピーしました ✔';
+      setTimeout(() => { copyBtn.textContent = 'このプロンプトをコピー'; }, 1800);
+    }
+  });
+
+  renderPrompt();
+})();
+</script>
+</body>
+</html>

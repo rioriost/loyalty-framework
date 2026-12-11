@@ -1,0 +1,78 @@
+{
+  "schema_ref": "https://loyalty.horizondb.local/contracts/domain-schema.json#/$defs/LegacyOracleRuleFixture",
+  "source_package": "LEGACY_LOYALTY.PKG_POINT_CALC",
+  "fixture": {
+    "rule_id": "ora_rule_retail_v1",
+    "program_id": "prog-retail-jp",
+    "base_earn_rate_bps": 100,
+    "rounding_mode": "FLOOR",
+    "expiration_policy": "END_OF_MONTH_PLUS_12M",
+    "sync_expire_chunk_limit": 50,
+    "budget_shard_count": 128
+  },
+  "kbn_mappings": {
+    "10": "EARN",
+    "20": "REDEEM",
+    "31": "PARTIAL_RETURN",
+    "32": "CLAWBACK",
+    "90": "EXPIRE_SWEEP",
+    "99": "ADJUSTMENT"
+  },
+  "generated_test_cases": [
+    {
+      "case_id": "TC-PLSQL-ROUND-01",
+      "category": "ROUNDING_FLOOR_TRUNC",
+      "description": "2,450 JPY at 100 bps (1%) with TRUNC floor yields 24 pt (not 25 pt half-up)",
+      "input": {
+        "purchase_amount_jpy": 2450,
+        "base_earn_rate_bps": 100,
+        "bonus_mult_bps": 10000
+      },
+      "expected_points": 24
+    },
+    {
+      "case_id": "TC-PLSQL-ROUND-02",
+      "category": "ROUNDING_SUB_THRESHOLD",
+      "description": "99 JPY at 100 bps (1%) with TRUNC floor yields 0 pt",
+      "input": {
+        "purchase_amount_jpy": 99,
+        "base_earn_rate_bps": 100,
+        "bonus_mult_bps": 10000
+      },
+      "expected_points": 0
+    },
+    {
+      "case_id": "TC-PLSQL-EXP-01",
+      "category": "EXPIRATION_EOM_PLUS_12M",
+      "description": "Earned 2026-07-01 JST -> Oracle inclusive 2027-07-31 -> HorizonDB exclusive boundary 2027-08-01T00:00:00+09:00",
+      "input": {
+        "earned_date_jst": "2026-07-01"
+      },
+      "oracle_inclusive_last_day": "2027-07-31",
+      "horizondb_exclusive_expires_at": "2027-08-01T00:00:00+09:00"
+    },
+    {
+      "case_id": "TC-PLSQL-EXP-02",
+      "category": "EXPIRATION_LEAP_FEB",
+      "description": "Earned 2027-02-15 JST -> Leap year Feb 2028 inclusive 2028-02-29 -> HorizonDB exclusive boundary 2028-03-01T00:00:00+09:00",
+      "input": {
+        "earned_date_jst": "2027-02-15"
+      },
+      "oracle_inclusive_last_day": "2028-02-29",
+      "horizondb_exclusive_expires_at": "2028-03-01T00:00:00+09:00"
+    },
+    {
+      "case_id": "TC-PLSQL-KBN-01",
+      "category": "NEGATIVE_ADJUSTMENT_AND_CLAWBACK_MAPPING",
+      "description": "Legacy TORIHIKI_KBN codes map deterministically to HorizonDB ledger_tx.tx_kind",
+      "kbn_mappings": {
+        "10": "EARN",
+        "20": "REDEEM",
+        "31": "PARTIAL_RETURN",
+        "32": "CLAWBACK",
+        "90": "EXPIRE_SWEEP",
+        "99": "ADJUSTMENT"
+      }
+    }
+  ]
+}

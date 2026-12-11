@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/loyalty-core",
+    "crates/loyalty-api",
+    "crates/loyalty-worker",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/rioriost/loyalty-framework"
+authors = ["HorizonDB Loyalty Engineering"]
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+axum = { version = "0.8", features = ["json"] }
+anyhow = "1.0"
+thiserror = "2.0"
+sha2 = "0.10"

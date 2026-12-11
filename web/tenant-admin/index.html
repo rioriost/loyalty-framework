@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>② テナント運営・CSポータル (Tenant Admin) | HorizonDB Loyalty SaaS</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f3f6f3;
+      color: #152e2d;
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+      padding-bottom: 56px;
+    }
+    code, pre, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; }
+    .topbar {
+      background: #103c3d;
+      color: #f6f5e9;
+      padding: 12px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 4px solid #e5ac5e;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 17px; margin: 0; }
+    .tag {
+      background: #1d5a55;
+      color: #b5decf;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font: 700 11px ui-monospace, monospace;
+    }
+    .navtabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .navtabs a {
+      background: #194f4c;
+      color: #d6ebe3;
+      border: 1px solid #38756e;
+      border-radius: 5px;
+      padding: 7px 13px;
+      text-decoration: none;
+      font: 600 13px/1.2 -apple-system, sans-serif;
+    }
+    .navtabs a[aria-current="page"] {
+      background: #e5ac5e;
+      color: #103c3d;
+      border-color: #e5ac5e;
+    }
+    .statusstrip {
+      background: #174a45;
+      color: #d8ece4;
+      padding: 7px 22px;
+      font: 12px ui-monospace, monospace;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      justify-content: space-between;
+    }
+    .container { max-width: 1360px; margin: 0 auto; padding: 18px 22px; }
+    .card {
+      background: #fff;
+      border: 1px solid #cbd8ce;
+      border-radius: 7px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 6px rgba(16, 60, 61, 0.04);
+    }
+    .card h2 {
+      font-size: 17px;
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: #123e3d;
+    }
+    .card h3 { font-size: 14px; margin: 14px 0 8px; color: #1c4d47; }
+    .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font: 700 11px/1.4 ui-monospace, monospace;
+      background: #e3efe8;
+      color: #175245;
+      border: 1px solid #b5d0c2;
+    }
+    .badge.stamp { background: #154e47; color: #fff; border-color: #154e47; }
+    .badge.rls { background: #fdf0d5; color: #7c4813; border-color: #e2b878; }
+    .badge.warn { background: #fbe6e2; color: #8c2318; border-color: #e0a49b; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #dfe7e0; text-align: left; vertical-align: top; }
+    thead th { background: #eaf0ea; color: #21473f; white-space: nowrap; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .row label { font-weight: 600; font-size: 12px; color: #254940; }
+    .row input, .row select {
+      padding: 6px 9px;
+      border: 1px solid #a5bcb0;
+      border-radius: 4px;
+      font: 13px -apple-system, sans-serif;
+      background: #fff;
+      color: #152e2d;
+    }
+    .btn {
+      background: #195244;
+      color: #fff;
+      border: 1px solid #195244;
+      border-radius: 4px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font: 600 13px/1.2 -apple-system, sans-serif;
+    }
+    .btn.sec { background: #fff; color: #195244; border-color: #7fa194; }
+    .btn.amber { background: #af5b14; border-color: #af5b14; color: #fff; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .note {
+      background: #eef5f0;
+      border-left: 4px solid #195244;
+      padding: 10px 12px;
+      border-radius: 0 5px 5px 0;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+    .codebox {
+      background: #122b2b;
+      color: #e6f2ed;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      margin: 6px 0 0;
+    }
+    .invariants {
+      background: #103c3d;
+      color: #d9eee6;
+      padding: 12px 24px;
+      font: 12px ui-monospace, monospace;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      justify-content: space-between;
+      margin-top: 24px;
+      border-top: 2px solid #e5ac5e;
+    }
+    @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="tag">TIER 2 · TENANT ADMIN &amp; CS</span>
+      <h1>② テナント運営・CSポータル（PII保護・FEFO台帳・AI RAG・審査決裁・Fabric試算）</h1>
+    </div>
+    <nav class="navtabs" aria-label="3層ポータル切替">
+      <a href="/control-plane/">① SaaS事業者ポータル (/control-plane)</a>
+      <a href="/tenant-admin/" aria-current="page">② テナント運営ポータル (/tenant-admin)</a>
+      <a href="/member-app/">③ 会員向けWebアプリ (/member-app)</a>
+    </nav>
+  </header>
+
+  <div class="statusstrip">
+    <div>
+      <label for="sel-tenant" style="margin-right:4px">対象テナント:</label>
+      <select id="sel-tenant" style="background:#103c3d;color:#fff;border:1px solid #38756e;padding:2px 6px;border-radius:4px"></select>
+      ／ <span id="hdr-isolation-badge">DeploymentStamp</span>
+    </div>
+    <div id="hdr-routing-info">X-Routed-Stamp-Endpoint: -</div>
+  </div>
+
+  <main class="container">
+    <!-- Section 1: Role Switcher & PII Protection + Member Wallet & Ledger Inspector -->
+    <section class="card" aria-labelledby="h-wallet-inspector">
+      <h2 id="h-wallet-inspector">
+        <span>会員ウォレット・FEFOロット台帳 ＆ ロール別PII表示制御（<code>pii_vault.member_pii</code>）</span>
+        <span class="badge stamp" id="ta-isolation-pill">専用Stamp接続</span>
+      </h2>
+
+      <div class="row" style="justify-content:space-between;background:#f2f7f3;padding:10px 12px;border-radius:6px">
+        <div class="row" style="margin:0">
+          <label for="sel-actor-role">ログインロール (<code>X-Actor-Role</code>):</label>
+          <select id="sel-actor-role">
+            <option value="CS_OPERATOR" selected>CS_OPERATOR — PostgreSQL Anonymizer 動的マスキング有効</option>
+            <option value="PRIV_AUDIT">PRIV_AUDIT — Key Vault CMK AEAD復号 ＋ Confidential Ledger監査記録</option>
+          </select>
+          <input id="inp-audit-ticket" type="text" value="TCK-2026-901" placeholder="監査チケットID" style="width:130px">
+          <button type="button" class="btn sec" id="btn-refresh-pii">PII照会実行</button>
+        </div>
+        <div class="row" style="margin:0">
+          <label for="inp-wallet-id">ウォレットID:</label>
+          <input id="inp-wallet-id" type="text" value="w-demo-01" style="width:120px">
+          <button type="button" class="btn sec" id="btn-load-wallet">台帳再読込</button>
+        </div>
+      </div>
+
+      <div class="note" id="pii-display-panel"></div>
+
+      <h3>
+        保有ポイントロット一覧（<code>loyalty.point_lot</code> — FEFO消費順: <code>expires_epoch ASC, earned_epoch ASC, lot_id ASC</code>）
+      </h3>
+      <div style="overflow-x:auto">
+        <table id="lot-inspector-table">
+          <thead>
+            <tr>
+              <th>ロットID (<code>lot_id</code>)</th>
+              <th>元取引ID / 施策ID</th>
+              <th>付与エポック (<code>earned_at</code>)</th>
+              <th>有効期限 (<code>expires_at</code>)</th>
+              <th>初期付与 (<code>initial_points</code>)</th>
+              <th>現在残数 (<code>remaining_points</code>)</th>
+              <th>失効累計 (<code>expired_points</code>)</th>
+              <th>Clawback取消累計</th>
+            </tr>
+          </thead>
+          <tbody id="ta-lot-tbody"></tbody>
+        </table>
+      </div>
+
+      <h3>
+        不変台帳トランザクション履歴（<code>loyalty.ledger_tx</code> / <code>lot_entry</code> — 単調増加 <code>wallet_seq</code>）
+      </h3>
+      <div style="overflow-x:auto">
+        <table id="ledger-tx-table">
+          <thead>
+            <tr>
+              <th><code>wallet_seq</code></th>
+              <th>取引ID (<code>tx_id</code>)</th>
+              <th>取引種別 (<code>tx_kind</code>)</th>
+              <th>純増減 (<code>net_points</code>)</th>
+              <th>論理時刻 (<code>tx_epoch</code>)</th>
+              <th>ロット別デルタ明細 (<code>deltas</code>)</th>
+            </tr>
+          </thead>
+          <tbody id="ta-tx-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid2">
+      <!-- Section 2: Grounded AI CS Draft Assistant -->
+      <section class="card" aria-labelledby="h-ai-cs">
+        <h2 id="h-ai-cs">
+          <span>AIカスタマーサポート回答ドラフト（<code>POST /v1/ai/cs-draft</code>）</span>
+          <span class="badge">azure_ai + pg_diskann</span>
+        </h2>
+        <div class="row">
+          <select id="sel-ai-inquiry" style="flex:1">
+            <option value="返品したのに利用可能残高が増えない理由を知りたい">
+              「返品したのに利用可能残高が増えない理由を知りたい」（期限後返還・即時失効）
+            </option>
+            <option value="直近の利用でどの期限のポイントから引かれたか知りたい">
+              「直近の利用でどの期限のポイントから引かれたか知りたい」（FEFO充当内訳）
+            </option>
+            <option value="返品後にポイントが要審査（未回収Clawback）になった理由">
+              「返品後にポイントが要審査（未回収Clawback）になった理由」
+            </option>
+          </select>
+          <button type="button" class="btn" id="btn-ai-cs-draft">AI回答生成</button>
+        </div>
+        <div class="note" id="ai-cs-draft-box">
+          <code>pg_diskann</code>（<code>tenant_id</code> フィルタ必須）で検索した規約チャンクと、会員ウォレットの <code>wallet_seq</code> 台帳事実を引用した回答ドラフトを生成します。
+        </div>
+        <div id="ai-cs-citations" style="margin-top:8px;font-size:12px"></div>
+      </section>
+
+      <!-- Section 3: Unrecovered Clawback review_case Approval Workflow & Dual-Control Adjustment -->
+      <section class="card" aria-labelledby="h-review-workflow">
+        <h2 id="h-review-workflow">
+          <span>未回収Clawback 要審査案件決裁（<code>loyalty.review_case</code>）</span>
+          <span class="badge" id="review-count-badge">0 件</span>
+        </h2>
+        <div id="review-cases-container" style="font-size:13px;background:#faf8f2;border:1px solid #dfd8c8;padding:10px 12px;border-radius:5px">
+          現在、未回収ClawbackによるOPEN状態の <code>review_case</code> はありません。
+        </div>
+
+        <div class="row" style="margin-top:10px">
+          <label for="sel-review-resolution">決裁区分 (<code>resolution</code>):</label>
+          <select id="sel-review-resolution">
+            <option value="DEBT_RECORDED">DEBT_RECORDED（次回付与相殺として債権確定）</option>
+            <option value="WAIVED">WAIVED（運営免除・不足額を0に減額）</option>
+            <option value="RECOVERED">RECOVERED（別決済手段で回収完了）</option>
+          </select>
+          <input id="inp-review-note" type="text" value="CS責任者確認済・規定に基づき承認" style="flex:1">
+          <button type="button" class="btn" id="btn-resolve-review" disabled>選択案件を決裁 (POST /resolve)</button>
+          <button type="button" class="btn amber" id="btn-trigger-demo-clawback">デモClawback案件を起票</button>
+        </div>
+
+        <h3 style="border-top:1px solid #dfe7e0;padding-top:10px;margin-top:14px">
+          手動残高調整（<code>POST /v1/adjustments</code> — 起案者・承認者分離 ＆ Confidential Ledger記録）
+        </h3>
+        <div class="row">
+          <label for="inp-actor-id">起案者 (<code>X-Actor-Id</code>):</label>
+          <input id="inp-actor-id" type="text" value="cs_op_01" style="width:100px">
+          <label for="inp-approver-id">承認者 (<code>X-Approver-Id</code>):</label>
+          <input id="inp-approver-id" type="text" value="mgr_approver_02" style="width:120px">
+          <button type="button" class="btn sec" id="btn-manual-adjust">運営調整 (+30 pt お詫び付与)</button>
+        </div>
+        <div id="adjust-audit-result" class="mono" style="font-size:12px;color:#195244"></div>
+      </section>
+    </div>
+
+    <!-- Section 4: AI Natural Language Campaign Rule Generator + 128-Shard Fabric Budget Simulation -->
+    <section class="card" aria-labelledby="h-campaign-sim">
+      <h2 id="h-campaign-sim">
+        <span>AI自然言語キャンペーン規則DSL生成 ＆ 128シャード Microsoft Fabric OneLake 事前試算</span>
+        <span class="badge">POST /v1/ai/campaign-sim</span>
+      </h2>
+      <div class="row">
+        <label for="inp-campaign-prompt">自然言語プロンプト:</label>
+        <input id="inp-campaign-prompt" type="text" value="ゴールド会員以上に週末+2%上乗せ付与、予算上限500万pt（128シャード分割）" style="flex:1">
+        <label for="inp-campaign-budget">予算上限 (pt):</label>
+        <input id="inp-campaign-budget" type="number" value="5000000" style="width:130px">
+        <button type="button" class="btn" id="btn-run-campaign-sim">DSL生成＆OneLake試算を実行</button>
+      </div>
+      <div class="grid2" style="margin-top:10px">
+        <div>
+          <strong style="font-size:13px">生成されたキャンペーン規則 DSL (<code>rule_dsl_json</code>):</strong>
+          <pre class="codebox" id="campaign-dsl-box">未実行</pre>
+        </div>
+        <div>
+          <strong style="font-size:13px">128シャード予算配分 (<code>campaign_budget_shard</code>) ＆ Fabric OneLake 試算結果:</strong>
+          <div class="note" id="campaign-sim-summary">
+            本番HorizonDB Writerに負荷をかけず、OneLakeミラー上の購買履歴から付与予測とシャード負荷偏りを試算します。
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="invariants" aria-live="polite">
+    <span id="inv-1">✔ ① ロット保存則: 検証中</span>
+    <span id="inv-2">✔ ② FEFO/未失効全順序: 成立</span>
+    <span id="inv-3">✔ ③ 返還上限＆期限後中立性: 成立</span>
+    <span id="inv-4">✔ ④ Clawback会計恒等式: 成立</span>
+    <span id="inv-5">✔ ⑤ 冪等キー再送保護: 有効</span>
+  </footer>
+
+  <script type="module" src="/tenant-admin/app.js"></script>
+</body>
+</html>

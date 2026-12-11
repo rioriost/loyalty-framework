@@ -1,0 +1,8 @@
+.git
+.azure
+target
+formal/.lake
+node_modules
+__pycache__
+*.pyc
+.DS_Store

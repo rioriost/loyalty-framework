@@ -1,0 +1,22 @@
+# Rust / Cargo
+/target/
+
+# Lean 4 / Lake build artifacts
+/formal/.lake/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Node.js / Frontend
+node_modules/
+
+# Azure Developer CLI local state & environment
+/.azure/
+.env
+.env.*
+
+# OS metadata
+.DS_Store
+Thumbs.db

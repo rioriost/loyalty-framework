@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>HorizonDB Loyalty SaaS — 3層デモWeb UI（SaaS事業者・テナント運営・会員Webアプリ）</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f3;color:#152e2d;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif}
+code,.mono{font-family:ui-monospace,"SFMono-Regular",Menlo,monospace}
+.topbar{background:#103c3d;color:#f6f5e9;padding:12px 20px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-bottom:4px solid #e5ac5e;position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:12px}
+.brand h1{font-size:17px;margin:0;letter-spacing:.02em}
+.brand .tag{background:#1d5a55;color:#b5decf;padding:2px 8px;border-radius:4px;font:700 11px ui-monospace,monospace}
+.navtabs{display:flex;gap:6px;flex-wrap:wrap}
+.navtabs button{background:#194f4c;color:#d6ebe3;border:1px solid #38756e;border-radius:5px;padding:8px 14px;cursor:pointer;font:600 13px/1.2 -apple-system,sans-serif}
+.navtabs button[aria-selected="true"]{background:#e5ac5e;color:#103c3d;border-color:#e5ac5e}
+.statusstrip{background:#174a45;color:#d8ece4;padding:7px 20px;font:12px ui-monospace,monospace;display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
+.statusstrip a{color:#f3c27e}
+.container{max-width:1360px;margin:0 auto;padding:18px 20px 36px}
+.splitview{display:grid;grid-template-columns:1fr 390px;gap:18px;align-items:start}
+.panel[hidden]{display:none}
+.card{background:#fff;border:1px solid #cbd8ce;border-radius:7px;padding:16px 18px;margin-bottom:16px;box-shadow:0 2px 6px rgba(16,60,61,.04)}
+.card h2{font-size:17px;margin:0 0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;color:#123e3d}
+.card h3{font-size:14px;margin:14px 0 8px;color:#1c4d47}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.kpi{background:#f5f9f6;border:1px solid #d4e0d6;border-radius:6px;padding:10px 12px}
+.kpi .label{font-size:12px;color:#48665c}
+.kpi .val{font:700 22px/1.25 ui-monospace,monospace;color:#123e3d;margin-top:3px}
+.badge{display:inline-block;padding:2px 8px;border-radius:99px;font:700 11px/1.4 ui-monospace,monospace;background:#e3efe8;color:#175245;border:1px solid #b5d0c2}
+.badge.stamp{background:#154e47;color:#fff;border-color:#154e47}
+.badge.rls{background:#fdf0d5;color:#7c4813;border-color:#e2b878}
+.badge.warn{background:#fbe6e2;color:#8c2318;border-color:#e0a49b}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 10px;border-bottom:1px solid #dfe7e0;text-align:left;vertical-align:top}
+thead th{background:#eaf0ea;color:#21473f;white-space:nowrap}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.row label{font-weight:600;font-size:12px;color:#254940}
+.row input,.row select{padding:6px 9px;border:1px solid #a5bcb0;border-radius:4px;font:13px -apple-system,sans-serif;background:#fff;color:#152e2d}
+.btn{background:#195244;color:#fff;border:1px solid #195244;border-radius:4px;padding:7px 12px;cursor:pointer;font:600 13px/1.2 -apple-system,sans-serif}
+.btn.sec{background:#fff;color:#195244;border-color:#7fa194}
+.btn.amber{background:#af5b14;border-color:#af5b14;color:#fff}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.note{background:#eef5f0;border-left:4px solid #195244;padding:10px 12px;border-radius:0 5px 5px 0;font-size:13px;margin-top:8px}
+.phone{border:9px solid #173838;border-radius:28px;background:#f4f7f4;overflow:hidden;box-shadow:0 10px 28px rgba(16,60,61,.16);position:sticky;top:76px}
+.phone-header{background:#103c3d;color:#fff;padding:16px}
+.phone-header .appname{font:700 11px ui-monospace,monospace;color:#f3c27e;letter-spacing:.07em}
+.phone-header .balance{font:700 34px/1.15 ui-monospace,monospace;margin:6px 0 4px}
+.phone-body{padding:14px}
+.qrbox{background:#fff;border:1px dashed #93aaa0;border-radius:6px;padding:10px;text-align:center;margin-bottom:10px;font:12px ui-monospace,monospace}
+.bar{display:flex;height:16px;background:#e2ebe4;border-radius:4px;overflow:hidden;margin:6px 0}
+.txcard{background:#fff;border:1px solid #d5e0d7;border-radius:5px;padding:8px 10px;margin-bottom:6px;font-size:12px}
+.invariants{background:#103c3d;color:#d9eee6;padding:12px 20px;font:12px ui-monospace,monospace;display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;margin-top:24px;border-top:2px solid #e5ac5e}
+@media(max-width:980px){.splitview,.grid2,.grid3{grid-template-columns:1fr}.phone{position:static}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="tag">AZURE HORIZONDB + LEAN 4</span>
+    <h1>マルチテナント・ロイヤルティ基盤 3層デモWeb UI</h1>
+  </div>
+  <div class="navtabs" role="tablist" aria-label="ポータル切替">
+    <button type="button" role="tab" id="tab-saas" aria-selected="false">① SaaS事業者ポータル (/control-plane)</button>
+    <button type="button" role="tab" id="tab-tenant" aria-selected="false">② テナント運営ポータル (/tenant-admin)</button>
+    <button type="button" role="tab" id="tab-sim" aria-selected="true">③ 取引・返品・時計シミュレータ＆会員アプリ (/member-app)</button>
+  </div>
+</header>
+<div class="statusstrip">
+  <div>
+    <span id="hdr-tenant">テナント: A社リテール・マート</span> ／
+    <span id="hdr-isolation">分離方式: Deployment Stamps (デフォルト)</span> ／
+    <span id="hdr-clock">基準日時: 2026-07-20 JST</span>
+  </div>
+  <div><a href="loyalty-system-design.html#ui">← システム設計書（第6章）</a> ／ <a href="implementation-plan.html">並列サブエージェント実装計画書 ↗</a></div>
+</div>
+
+<div class="container">
+  <div class="splitview">
+    <main>
+      <!-- Panel 1: SaaS Control Plane -->
+      <section class="panel" id="view-saas" hidden>
+        <div class="card">
+          <h2><span>① SaaS事業者ポータル（Control Plane：テナント＆分離方式管理）</span><span class="badge stamp">デフォルト: Deployment Stamps</span></h2>
+          <p style="margin:0 0 12px;color:#3d5b52">SaaS事業者はテナント（制度運営企業）ごとに、<strong>方式A：Deployment Stamps（デフォルト推奨・専用HorizonDBクラスタ＋専用Key Vault＋専用Fabric Workspace）</strong>または<strong>方式B：共有クラスタ＋RLS（選択可・FORCE ROW LEVEL SECURITY）</strong>を選択してプロビジョニングする。</p>
+          <div class="grid3" style="margin-bottom:14px">
+            <div class="kpi"><div class="label">稼働テナント数</div><div class="val" id="kpi-tenant-count">3 社</div></div>
+            <div class="kpi"><div class="label">Deployment Stamps / 共有RLS</div><div class="val" id="kpi-mode-ratio">2 Stamp / 1 RLS</div></div>
+            <div class="kpi"><div class="label">テナント越境・不変条件違反</div><div class="val" style="color:#19624c">0 件</div></div>
+          </div>
+          <table>
+            <thead><tr><th>テナント名 / ID</th><th>分離方式</th><th>HorizonDB / Fabric / 移行状態</th><th>操作</th></tr></thead>
+            <tbody id="cp-tenant-tbody"></tbody>
+          </table>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="btn sec" id="cp-test-iso">テナント分離・RLS Fail-Closed 検証を実行</button>
+            <span id="cp-iso-msg" style="font-size:12px;color:#255449">未実行</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>＋ 新規テナントのオンボーディング（Bicep Stamp / 共有RLS 選択）</span></h2>
+          <div class="grid2">
+            <div>
+              <div class="row"><label for="cp-new-name">テナント企業名</label><input id="cp-new-name" type="text" value="D社モビリティ・トラベル" style="flex:1"></div>
+              <div class="row"><label for="cp-new-mode">分離方式（デフォルトはDeployment Stamps）</label>
+                <select id="cp-new-mode" style="flex:1">
+                  <option value="stamp" selected>Deployment Stamps方式（デフォルト：専用HorizonDB + 専用Key Vault）</option>
+                  <option value="rls">共有クラスタ＋RLS方式（選択可：hdb-shared-pool + FORCE RLS）</option>
+                </select>
+              </div>
+              <div class="row"><label for="cp-new-spec">スペック・Fabric連携</label>
+                <select id="cp-new-spec" style="flex:1">
+                  <option value="Writer 16vCore + Reader 3台 / OneLake Mirroring有効">標準本番（Writer 16vCore + Reader 3台 / OneLake Mirroring）</option>
+                  <option value="Writer 64vCore + Reader 8台 / 128予算シャード">大規模（Writer 64vCore + Reader 8台 / 128予算シャード）</option>
+                  <option value="共有プール収容 (RLS) + OneLake Security">小規模・グループ集約（共有RLS + OneLake Security）</option>
+                </select>
+              </div>
+              <div class="row"><button type="button" class="btn" id="cp-btn-create">この設定でプロビジョニングして切替</button></div>
+            </div>
+            <div>
+              <div class="note" style="margin:0">
+                <strong>自動生成されるプロビジョニング定義:</strong><br>
+                <code id="cp-code-preview">module tenantStamp 'br:horizondb-stamp.bicep' = { params: { isolation: 'DeploymentStamp', writerVCores: 16, readers: 3, keyVaultCmk: true, fabricMirroring: true } }</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Panel 2: Tenant Admin Portal -->
+      <section class="panel" id="view-tenant" hidden>
+        <div class="card">
+          <h2>
+            <span>② テナント運営ポータル（会員管理・PII保護・ロット台帳・AI支援）</span>
+            <span class="badge stamp" id="ta-mode-badge">専用Stamp接続中</span>
+          </h2>
+          <div class="row" style="justify-content:space-between;background:#f2f7f3;padding:8px 12px;border-radius:5px">
+            <div class="row" style="margin:0">
+              <label for="ta-role">ログイン権限（PII表示制御）:</label>
+              <select id="ta-role">
+                <option value="cs" selected>カスタマーサポート（PostgreSQL Anonymizer 動的マスキング有効）</option>
+                <option value="audit">特権コンプライアンス監査（AEAD復号＋Confidential Ledger監査記録）</option>
+              </select>
+            </div>
+            <span id="ta-member-summary" class="mono" style="font-size:12px"></span>
+          </div>
+
+          <h3>保有ポイントロット一覧（<code>point_lot</code>：FEFO消費順）</h3>
+          <table>
+            <thead><tr><th>ロットID</th><th>付与種別・適用規則版</th><th>付与日</th><th>有効期限</th><th>初期付与</th><th>現在残数</th><th>返還累計 / 利用充当</th></tr></thead>
+            <tbody id="ta-lot-tbody"></tbody>
+          </table>
+
+          <h3>不変台帳トランザクション履歴（<code>ledger_tx / lot_entry</code>）</h3>
+          <table>
+            <thead><tr><th>wallet_seq</th><th>処理日時</th><th>取引種別</th><th>増減</th><th>ロット別充当・返還・失効明細</th></tr></thead>
+            <tbody id="ta-tx-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <h2><span>AIカスタマーサポート回答ドラフト（<code>azure_ai</code> + <code>pg_diskann</code>）</span></h2>
+            <div class="row">
+              <select id="ta-ai-topic" style="flex:1">
+                <option value="post_exp">「返品したのに利用可能残高が増えない理由」</option>
+                <option value="fefo">「直近の利用でどの期限のポイントから引かれたか」</option>
+                <option value="clawback">「返品後にポイント利用が保留（要審査）になった理由」</option>
+              </select>
+              <button type="button" class="btn" id="ta-btn-ai">AI回答生成</button>
+            </div>
+            <div class="note" id="ta-ai-box">元取引と適用 <code>rule_version</code> を根拠として引用した回答文を生成します。</div>
+          </div>
+
+          <div class="card">
+            <h2><span>要審査案件（<code>review_case</code>）＆手動訂正（<code>/v1/adjustments</code>）</span><span class="badge" id="ta-rev-badge">0件</span></h2>
+            <div id="ta-rev-detail" style="font-size:13px;background:#faf8f2;border:1px solid #dfd8c8;padding:8px 10px;border-radius:4px">
+              現在、未回収ポイントによる要審査案件はありません。
+            </div>
+            <div class="row">
+              <button type="button" class="btn" id="ta-btn-resolve" disabled>審査決裁：次回付与相殺で承認し保留解除</button>
+              <button type="button" class="btn sec" id="ta-btn-adjust">運営調整（+30 pt お詫び付与）</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>AIキャンペーン規則DSL生成 ＆ Microsoft Fabric OneLake 事前試算</span></h2>
+          <div class="row">
+            <select id="ta-sim-preset" style="flex:1">
+              <option value="gold">「ゴールド会員に週末+2%上乗せ、予算上限500万pt（128シャード分割）」</option>
+              <option value="ec">「ECで3,000円以上購入時に+50pt定額付与（翌月末期限）」</option>
+            </select>
+            <button type="button" class="btn sec" id="ta-btn-sim">OneLakeミラーデータで試算</button>
+          </div>
+          <div class="note" id="ta-sim-box">本番HorizonDB Writerに負荷をかけず、Fabric OneLakeミラーデータ上で過去購買に対する付与増分と予算シャード負荷を試算します。</div>
+        </div>
+      </section>
+
+      <!-- Panel 3: Transaction & Clock Simulator -->
+      <section class="panel" id="view-sim">
+        <div class="card">
+          <h2><span>③ デモ操作パネル：POS・EC取引／部分返品／基準時刻シミュレータ</span><span class="badge">右側の会員Webアプリへ即時反映</span></h2>
+          <p style="margin:0 0 10px;color:#3d5b52">設計書 第4章・第5章のシナリオをワンクリックまたは個別APIコマンドで実行できます。右側の<strong>会員向けスマホWebアプリ（ひな形）</strong>および<strong>②テナント運営ポータル</strong>の表示がリアルタイムに更新されます。</p>
+
+          <div style="background:#eef5f0;border:1px solid #c3d7c9;border-radius:6px;padding:12px 14px;margin-bottom:14px">
+            <strong style="display:block;margin-bottom:6px">▶ ガイド付きシナリオ再生（設計書 第4章の6ステップ＋Clawback実演）</strong>
+            <div class="row">
+              <button type="button" class="btn" id="sim-btn-next">第4章の次のステップを実行 ▶</button>
+              <button type="button" class="btn amber" id="sim-btn-clawback">使い切り後の返品（Clawback・要審査化）を実演</button>
+              <button type="button" class="btn sec" id="sim-btn-reset">初期状態（7/20 利用後 50pt）にリセット</button>
+            </div>
+            <div id="sim-step-desc" style="font-size:13px;color:#174a42;margin-top:4px">
+              現在：ステップ3完了（7/01にAへ+120pt、7/10にBへ+80pt付与後、7/20に−150ptをFEFO利用し残高50pt）。「次のステップを実行」で 7/25 部分返還（+50pt）へ進みます。
+            </div>
+          </div>
+
+          <h3>個別APIコマンドの実行</h3>
+          <div class="grid2">
+            <div class="kpi">
+              <div class="label">1. 購買・利用コマンド（FEFO自動充当）</div>
+              <div class="row">
+                <button type="button" class="btn sec" id="sim-btn-earn">+ 購買付与 (2,450円 → +73 pt)</button>
+                <button type="button" class="btn sec" id="sim-btn-redeem">− ポイント利用 (−40 pt FEFO)</button>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="label">2. 返品・時計進行・冪等再送テスト</div>
+              <div class="row">
+                <button type="button" class="btn sec" id="sim-btn-refund50">↩ 7/25 部分返還 (+50 pt LIFO)</button>
+                <button type="button" class="btn sec" id="sim-btn-aug1">🕒 8/01 00:00 失効バッチ</button>
+                <button type="button" class="btn sec" id="sim-btn-refund40">↩ 8/03 期限後返還 (+40/−40 pt)</button>
+                <button type="button" class="btn sec" id="sim-btn-idem">🔁 同一Idempotency-Key再送</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="note" id="sim-api-out">
+            <strong>API応答・台帳コミット結果:</strong><br>
+            <span id="sim-api-text">POST /v1/redemptions (150 pt) → 201 Created: LOT-A −120 pt, LOT-B −30 pt (wallet_seq=3)</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Always-visible Right Column: Member Mobile Web App Scaffold -->
+    <aside aria-label="会員向けポイントウォレットWebアプリ（常時プレビュー）">
+      <div class="phone">
+        <div class="phone-header">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="appname" id="pwa-tenant-name">A社リテール・マート 公式アプリ</span>
+            <span class="badge" style="background:#f3c27e;color:#103c3d;border:0">GOLD · 還元率2.0%</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#b5decf;margin-top:6px">
+            <span>使えるポイント（<span id="pwa-clock">2026-07-20</span> 時点）</span>
+            <span style="background:rgba(255,255,255,.14);color:#fff;padding:1px 7px;border-radius:99px;font-weight:700;font-size:11px">1pt = 1円相当</span>
+          </div>
+          <div class="balance"><span id="pwa-avail">50</span> <small style="font-size:16px">pt</small></div>
+          <div style="font-size:12px;color:#d6ebe3" id="pwa-sub">記帳済み残高: 50 pt ／ 連番 #3</div>
+        </div>
+        <div class="phone-body">
+          <div id="pwa-hold-banner" style="display:none;background:#fbe6e2;color:#7d1d13;padding:8px 10px;border-radius:5px;margin-bottom:10px;font-size:12px;font-weight:600">
+            ⚠ 返品に伴う獲得ポイント取消の確認中（要審査）のため、ポイント利用が一時保留されています。
+          </div>
+          <div class="qrbox" style="text-align:left;border:1px solid #cbd8ce;box-shadow:0 2px 6px rgba(16,60,61,.06)">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;color:#123e3d;margin-bottom:6px">
+              <span>■ デジタル会員証（2次元QR＋バーコード）</span>
+              <span style="background:#eef5f0;padding:1px 6px;border-radius:99px;color:#175245">☀ 輝度最大</span>
+            </div>
+            <div style="display:grid;grid-template-columns:104px 1fr;gap:10px;align-items:center">
+              <div id="pwa-qr-svg" style="width:104px;height:104px;border:1px solid #dce6df;border-radius:6px;padding:3px;background:#fff"></div>
+              <div>
+                <div style="font-size:11px;color:#21473f;font-weight:700;margin-bottom:4px">ワンタイム更新: 残り 60 秒</div>
+                <div id="pwa-barcode-svg" style="background:#fff;border:1px solid #e2ebe4;border-radius:4px;padding:4px 4px 2px"></div>
+                <div id="pwa-pseudo" style="font-size:10px;color:#48665c;margin-top:4px">会員番号: 9482-7010-3841 (mem_8f3a92c1)</div>
+              </div>
+            </div>
+          </div>
+          <div style="background:#fff;border:1px solid #d5e0d7;border-radius:6px;padding:8px 10px;margin-bottom:10px;font-size:11px">
+            <div style="display:flex;justify-content:space-between;font-weight:700;color:#123e3d">
+              <span>現在のランク: GOLD</span>
+              <span id="pwa-rank-next">PLATINUMまで あと 300 pt</span>
+            </div>
+            <div style="height:7px;background:#e4ede6;border-radius:99px;overflow:hidden;margin:5px 0">
+              <div id="pwa-rank-bar" style="height:100%;width:40%;background:linear-gradient(90deg,#195244,#d39236)"></div>
+            </div>
+            <div style="color:#48665c">※Vポイント・楽天PointClub・dポイント・MGRe/iSIN・MYP-007比較準拠UI</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-weight:700;font-size:12px">
+            <span>有効期限別の内訳（FEFO順）</span>
+            <span id="pwa-nearest-exp" style="color:#af5b14"></span>
+          </div>
+          <div class="bar" id="pwa-bar"></div>
+          <div id="pwa-lots" style="margin-bottom:12px"></div>
+          <div style="font-weight:700;font-size:12px;border-top:1px solid #d4e0d6;padding-top:8px;margin-bottom:6px">
+            ポイント取引・充当履歴
+          </div>
+          <div id="pwa-txs"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<footer class="invariants" aria-live="polite">
+  <span id="f-inv1">✔ ① ロット保存則: ∑lot = 50 pt (非負)</span>
+  <span id="f-inv2">✔ ② FEFO/LIFO全順序: 成立</span>
+  <span id="f-inv3">✔ ③ 返還累計上限: ∑refund ≦ |alloc|</span>
+  <span id="f-inv4">✔ ④ Clawback会計恒等式: 成立</span>
+  <span id="f-inv5">✔ ⑤ 冪等キー再送保護: 有効</span>
+</footer>
+
+<script>
+(() => {
+  const tenants = [
+    { id: 'tenant-retail-a', name: 'A社リテール・マート', mode: 'stamp', spec: 'hdb-stamp-retail-a (Writer 16vCore + Reader 3台 / OneLake Mirroring)' },
+    { id: 'tenant-card-b', name: 'B社フィナンシャルカード', mode: 'stamp', spec: 'hdb-stamp-card-b (Writer 32vCore + Reader 6台 / Oracle DMS移行済)' },
+    { id: 'tenant-cafe-c', name: 'C社カフェ＆ダイニング', mode: 'rls', spec: 'hdb-shared-pool-01 (共有クラスタ + FORCE RLS / OneLake Security)' }
+  ];
+  let activeTenantId = 'tenant-retail-a';
+  let state = null;
+
+  function resetState() {
+    state = {
+      clock: '2026-07-20',
+      seq: 3,
+      step: 2,
+      holdReview: false,
+      reviewCase: null,
+      lastKey: 'idem-redeem-0720-01',
+      lastMsg: 'POST /v1/redemptions (150 pt) → 201 Created: LOT-A −120 pt, LOT-B −30 pt (wallet_seq=3)',
+      lots: [
+        { id: 'LOT-A', label: '通常付与 (rule_v1)', earned: '2026-07-01', expires: '2026-07-31', init: 120, rem: 0, refunded: 0, alloc: 120, color: '#318272' },
+        { id: 'LOT-B', label: 'キャンペーン付与 (camp_summer)', earned: '2026-07-10', expires: '2026-08-31', init: 80, rem: 50, refunded: 0, alloc: 30, color: '#da9853' }
+      ],
+      txs: [
+        { seq: 1, date: '07/01 10:12', type: 'EARN (通常付与)', delta: '+120 pt', detail: 'LOT-A +120 pt (7月末期限 / rule_v1)' },
+        { seq: 2, date: '07/10 14:30', type: 'EARN (施策付与)', delta: '+80 pt', detail: 'LOT-B +80 pt (8月末期限 / camp_summer)' },
+        { seq: 3, date: '07/20 18:05', type: 'REDEEM (FEFO利用)', delta: '−150 pt', detail: 'LOT-A −120 pt, LOT-B −30 pt (注文 #ORD-701)' }
+      ]
+    };
+  }
+  resetState();
+
+  const tabs = [
+    { btn: document.getElementById('tab-saas'), view: document.getElementById('view-saas') },
+    { btn: document.getElementById('tab-tenant'), view: document.getElementById('view-tenant') },
+    { btn: document.getElementById('tab-sim'), view: document.getElementById('view-sim') }
+  ];
+  tabs.forEach((t, idx) => t.btn.addEventListener('click', () => {
+    tabs.forEach((o, j) => {
+      o.btn.setAttribute('aria-selected', String(idx === j));
+      o.view.hidden = idx !== j;
+    });
+  }));
+
+  function currentTenant() { return tenants.find(t => t.id === activeTenantId) || tenants[0]; }
+  function isExpired(exp) { return exp < state.clock; }
+  function bookedTotal() { return state.lots.reduce((s, l) => s + l.rem, 0); }
+  function availTotal() {
+    if (state.holdReview) return 0;
+    return state.lots.reduce((s, l) => s + (isExpired(l.expires) ? 0 : l.rem), 0);
+  }
+
+  function render() {
+    const t = currentTenant();
+    const isStamp = t.mode === 'stamp';
+    document.getElementById('hdr-tenant').textContent = 'テナント: ' + t.name;
+    document.getElementById('hdr-isolation').textContent = '分離方式: ' + (isStamp ? 'Deployment Stamps (デフォルト)' : '共有クラスタ＋RLS (選択)');
+    document.getElementById('hdr-clock').textContent = '基準日時: ' + state.clock + ' JST';
+
+    const stampCount = tenants.filter(x => x.mode === 'stamp').length;
+    const rlsCount = tenants.length - stampCount;
+    document.getElementById('kpi-tenant-count').textContent = tenants.length + ' 社';
+    document.getElementById('kpi-mode-ratio').textContent = stampCount + ' Stamp / ' + rlsCount + ' RLS';
+
+    const cpTbody = document.getElementById('cp-tenant-tbody');
+    cpTbody.innerHTML = '';
+    tenants.forEach(item => {
+      const tr = document.createElement('tr');
+      if (item.id === activeTenantId) tr.style.background = '#edf6f0';
+      tr.innerHTML = '<td><strong>' + item.name + '</strong><br><code>' + item.id + '</code></td>' +
+        '<td>' + (item.mode === 'stamp' ? '<span class="badge stamp">Deployment Stamps (標準)</span>' : '<span class="badge rls">共有クラスタ＋RLS</span>') + '</td>' +
+        '<td>' + item.spec + '</td><td></td>';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = item.id === activeTenantId ? 'btn' : 'btn sec';
+      btn.textContent = item.id === activeTenantId ? '選択中' : '切替';
+      btn.addEventListener('click', () => { activeTenantId = item.id; render(); });
+      tr.lastChild.append(btn);
+      cpTbody.append(tr);
+    });
+
+    const taBadge = document.getElementById('ta-mode-badge');
+    taBadge.textContent = isStamp ? '専用Stamp接続 (' + t.id + ')' : '共有RLS接続 (app.tenant_id=' + t.id + ')';
+    taBadge.className = 'badge ' + (isStamp ? 'stamp' : 'rls');
+
+    const role = document.getElementById('ta-role').value;
+    document.getElementById('ta-member-summary').innerHTML = role === 'cs'
+      ? '会員ID: mem_8f3a92c1 ／ 氏名: 山* *郎 (Anonymizer動的マスク) ／ 電話: 090-****-5678'
+      : '会員ID: mem_8f3a92c1 ／ 氏名: 山田 太郎 (AEAD復号・監査記録済) ／ 電話: 090-1234-5678';
+
+    const lotTbody = document.getElementById('ta-lot-tbody');
+    lotTbody.innerHTML = '';
+    state.lots.forEach(l => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td><code>' + l.id + '</code></td><td>' + l.label + '</td><td>' + l.earned + '</td><td>' + l.expires + (isExpired(l.expires) ? ' (期限切)' : '') + '</td><td>' + l.init + ' pt</td><td><strong>' + l.rem + ' pt</strong></td><td>' + l.refunded + ' / ' + l.alloc + ' pt</td>';
+      lotTbody.append(tr);
+    });
+
+    const txTbody = document.getElementById('ta-tx-tbody');
+    txTbody.innerHTML = '';
+    state.txs.slice().reverse().forEach(tx => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td><code>#' + tx.seq + '</code></td><td>' + tx.date + '</td><td><strong>' + tx.type + '</strong></td><td>' + tx.delta + '</td><td>' + tx.detail + '</td>';
+      txTbody.append(tr);
+    });
+
+    const revBadge = document.getElementById('ta-rev-badge');
+    const revDetail = document.getElementById('ta-rev-detail');
+    const revBtn = document.getElementById('ta-btn-resolve');
+    if (state.reviewCase) {
+      revBadge.textContent = '1件 (要審査)';
+      revBadge.className = 'badge warn';
+      revDetail.innerHTML = '<strong>' + state.reviewCase.id + ':</strong> ' + state.reviewCase.summary + '<br><strong>AIトリアージ:</strong> ' + state.reviewCase.aiRisk;
+      revBtn.disabled = false;
+    } else {
+      revBadge.textContent = '0件';
+      revBadge.className = 'badge';
+      revDetail.textContent = '現在、未回収ポイントによる要審査案件はありません。';
+      revBtn.disabled = true;
+    }
+
+    const avail = availTotal();
+    const booked = bookedTotal();
+    document.getElementById('pwa-tenant-name').textContent = t.name + ' 公式アプリ';
+    document.getElementById('pwa-clock').textContent = state.clock;
+    document.getElementById('pwa-avail').textContent = String(avail);
+    document.getElementById('pwa-sub').textContent = '記帳済み残高: ' + booked + ' pt ／ 連番 #' + state.seq + (state.holdReview ? ' (要審査保留)' : '');
+    document.getElementById('pwa-hold-banner').style.display = state.holdReview ? 'block' : 'none';
+
+    const qrBox = document.getElementById('pwa-qr-svg');
+    if (qrBox) {
+      const size = 25;
+      const mat = Array.from({ length: size }, () => new Uint8Array(size));
+      const finder = (r0, c0) => {
+        for (let dr = 0; dr < 7; dr++) for (let dc = 0; dc < 7; dc++) {
+          mat[r0 + dr][c0 + dc] = (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)) ? 1 : 0;
+        }
+      };
+      finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+      for (let i = 8; i < size - 8; i++) { mat[6][i] = i % 2 === 0 ? 1 : 0; mat[i][6] = i % 2 === 0 ? 1 : 0; }
+      for (let r = 16; r <= 20; r++) for (let c = 16; c <= 20; c++) {
+        mat[r][c] = (r === 16 || r === 20 || c === 16 || c === 20 || (r === 18 && c === 18)) ? 1 : 0;
+      }
+      const seedStr = t.id + ':' + state.seq + ':' + state.clock;
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < seedStr.length; i++) h = Math.imul(h ^ seedStr.charCodeAt(i), 16777619) >>> 0;
+      for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) {
+        const inFinder = (r < 8 && c < 8) || (r < 8 && c >= size - 8) || (r >= size - 8 && c < 8);
+        const inAlign = r >= 16 && r <= 20 && c >= 16 && c <= 20;
+        if (!inFinder && !inAlign && r !== 6 && c !== 6) {
+          h = Math.imul(h ^ ((r * 31 + c) & 0xff), 16777619) >>> 0;
+          mat[r][c] = (h >>> 3) & 1;
+        }
+      }
+      let p = '';
+      for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (mat[r][c]) p += 'M' + (c + 1) + ' ' + (r + 1) + 'h1v1h-1z';
+      qrBox.innerHTML = '<svg viewBox="0 0 27 27" width="100%" height="100%" shape-rendering="crispEdges"><rect width="27" height="27" fill="#fff"/><path d="' + p + '" fill="#102a29"/></svg>';
+    }
+    const bcBox = document.getElementById('pwa-barcode-svg');
+    if (bcBox) {
+      let rects = '', x = 4;
+      for (let i = 0; i < 36; i++) {
+        const w = ((i * 7 + state.seq) % 3) + 1;
+        if (i % 2 === 0) rects += '<rect x="' + x + '" y="2" width="' + w + '" height="22" fill="#102a29"/>';
+        x += w;
+      }
+      bcBox.innerHTML = '<svg viewBox="0 0 ' + (x + 4) + ' 26" width="100%" height="26" preserveAspectRatio="none" shape-rendering="crispEdges"><rect width="' + (x + 4) + '" height="26" fill="#fff"/>' + rects + '</svg>';
+    }
+
+    const bar = document.getElementById('pwa-bar');
+    const lotsDiv = document.getElementById('pwa-lots');
+    bar.innerHTML = '';
+    lotsDiv.innerHTML = '';
+    let nearest = null;
+    state.lots.forEach(l => {
+      if (l.rem > 0) {
+        const seg = document.createElement('i');
+        seg.style.cssText = 'display:block;height:100%;width:' + Math.min(100, Math.max(8, Math.round((l.rem / Math.max(200, booked)) * 100))) + '%;background:' + l.color;
+        bar.append(seg);
+        if (!nearest || l.expires < nearest.expires) nearest = l;
+      }
+      const item = document.createElement('div');
+      item.style.cssText = 'display:flex;justify-content:space-between;font-size:12px;padding:3px 0;border-bottom:1px dashed #d7e2d9';
+      item.innerHTML = '<span><b style="color:' + l.color + '">■</b> ' + l.id + ' (' + l.expires + '限)</span><span><strong>' + l.rem + ' pt</strong> / 初期' + l.init + '</span>';
+      lotsDiv.append(item);
+    });
+    document.getElementById('pwa-nearest-exp').textContent = nearest ? '最短期限: ' + nearest.expires + ' (' + nearest.rem + ' pt)' : '有効ロットなし';
+
+    const pwaTxs = document.getElementById('pwa-txs');
+    pwaTxs.innerHTML = '';
+    state.txs.slice(-4).reverse().forEach(tx => {
+      const c = document.createElement('div');
+      c.className = 'txcard';
+      c.innerHTML = '<div style="display:flex;justify-content:space-between"><strong>' + tx.type + '</strong><span class="mono">' + tx.delta + '</span></div><div style="color:#456358;margin-top:2px">' + tx.date + ' · ' + tx.detail + '</div>';
+      pwaTxs.append(c);
+    });
+
+    document.getElementById('sim-api-text').textContent = state.lastMsg;
+    const sumRefund = state.lots.reduce((s, l) => s + l.refunded, 0);
+    const sumAlloc = state.lots.reduce((s, l) => s + l.alloc, 0);
+    document.getElementById('f-inv1').textContent = '✔ ① ロット保存則: ∑lot = ' + booked + ' pt (非負)';
+    document.getElementById('f-inv3').textContent = '✔ ③ 返還累計上限: ' + sumRefund + ' ≦ ' + sumAlloc + ' pt';
+    document.getElementById('f-inv4').textContent = '✔ ④ Clawback恒等式: ' + (state.reviewCase ? '未回収 ' + state.reviewCase.unrecovered + ' pt 要審査計上済' : '成立');
+  }
+
+  document.getElementById('cp-new-mode').addEventListener('change', e => {
+    document.getElementById('cp-code-preview').textContent = e.target.value === 'stamp'
+      ? "module tenantStamp 'br:horizondb-stamp.bicep' = { params: { isolation: 'DeploymentStamp', writerVCores: 16, readers: 3, keyVaultCmk: true, fabricMirroring: true } }"
+      : "ALTER TABLE wallet ENABLE ROW LEVEL SECURITY; ALTER TABLE wallet FORCE ROW LEVEL SECURITY; CREATE POLICY tenant_iso ON wallet USING (tenant_id = current_setting('app.tenant_id', true)::uuid);";
+  });
+
+  document.getElementById('cp-btn-create').addEventListener('click', () => {
+    const name = document.getElementById('cp-new-name').value.trim() || '新規テナント';
+    const mode = document.getElementById('cp-new-mode').value;
+    const spec = document.getElementById('cp-new-spec').value;
+    const id = 'tenant-new-' + (tenants.length + 1);
+    tenants.push({ id, name, mode, spec: (mode === 'stamp' ? 'hdb-stamp-' + id : 'hdb-shared-pool-01') + ' (' + spec + ')' });
+    activeTenantId = id;
+    state.lastMsg = 'POST /control-plane/v1/tenants → 201 Created: ' + name + ' [' + (mode === 'stamp' ? 'Deployment Stamps' : 'Shared Cluster + RLS') + ']';
+    render();
+  });
+
+  document.getElementById('cp-test-iso').addEventListener('click', () => {
+    const t = currentTenant();
+    document.getElementById('cp-iso-msg').textContent = t.mode === 'stamp'
+      ? '✔ Deployment Stamp検証合格：専用VNet/Private Endpointおよびテナント専用Managed Identityにより他テナント経路は物理遮断。'
+      : '✔ 共有RLS検証合格：app.tenant_id 未設定時は0行返却（Fail-closed）、他テナント指定INSERTはRLS WITH CHECK違反で拒否。';
+  });
+
+  document.getElementById('ta-role').addEventListener('change', render);
+
+  document.getElementById('ta-btn-ai').addEventListener('click', () => {
+    const topic = document.getElementById('ta-ai-topic').value;
+    const box = document.getElementById('ta-ai-box');
+    if (topic === 'post_exp') {
+      box.innerHTML = '<strong>[AI回答ドラフト / 根拠: <code>rule_v1</code> 第4条・台帳連番 #' + state.seq + ']</strong><br>返品に伴い当初利用された <code>LOT-A</code>（2026年7月31日期限）へ40 ptを返還いたしましたが、処理日（' + state.clock + '）時点で有効期限を経過しているため、同一取引内で40 ptが期限満了失効となり利用可能残高は変動しておりません。';
+    } else if (topic === 'fefo') {
+      box.innerHTML = '<strong>[AI回答ドラフト / 根拠: FEFO充当規則・注文 #ORD-701]</strong><br>7月20日の150 pt利用時は、有効期限の早い <code>LOT-A</code>（7月末期限）から120 pt、残りの30 ptを <code>LOT-B</code>（8月末期限）から充当いたしました。';
+    } else {
+      box.innerHTML = '<strong>[AI回答ドラフト / 根拠: Clawback規定]</strong><br>返品商品の獲得ポイント取消にあたり、対象ポイントが既に別注文で消費済みのため、担当部署での確認が完了するまでポイント利用を一時保留しております。';
+    }
+  });
+
+  document.getElementById('ta-btn-resolve').addEventListener('click', () => {
+    if (!state.reviewCase) return;
+    state.seq++;
+    state.txs.push({ seq: state.seq, date: state.clock + ' 15:00', type: 'REVIEW_RESOLVED (審査決裁)', delta: '保留解除', detail: state.reviewCase.id + ' 次回付与相殺として承認・保留解除' });
+    state.holdReview = false;
+    state.reviewCase = null;
+    state.lastMsg = 'POST /v1/reviews/resolve → 200 OK: 利用保留(HOLD_REVIEW)を解除しました (wallet_seq=' + state.seq + ')';
+    render();
+  });
+
+  document.getElementById('ta-btn-adjust').addEventListener('click', () => {
+    state.seq++;
+    const id = 'LOT-ADJ-' + state.seq;
+    state.lots.push({ id, label: '運営調整付与 (承認: mgr_02)', earned: state.clock, expires: '2026-09-30', init: 30, rem: 30, refunded: 0, alloc: 0, color: '#4c6f9c' });
+    state.txs.push({ seq: state.seq, date: state.clock + ' 16:10', type: 'ADJUST (運営調整)', delta: '+30 pt', detail: id + ' +30 pt (Confidential Ledger監査記録済)' });
+    state.lastMsg = 'POST /v1/adjustments → 201 Created: ' + id + ' +30 pt (wallet_seq=' + state.seq + ')';
+    render();
+  });
+
+  document.getElementById('ta-btn-sim').addEventListener('click', () => {
+    const p = document.getElementById('ta-sim-preset').value;
+    document.getElementById('ta-sim-box').innerHTML = p === 'gold'
+      ? '<strong>[Fabric OneLake 試算結果]</strong> 対象 42,180名 ／ 予測付与: <strong>4,820,000 pt</strong>（上限500万ptの96.4%）。<code>campaign_budget_shard</code>（128バケット）により単一行ロック競合を回避。'
+      : '<strong>[Fabric OneLake 試算結果]</strong> 対象購買 18,400件 ／ 予測付与: <strong>920,000 pt</strong> ／ 引当金増分: 816,960円相当。';
+  });
+
+  function refund50() {
+    const b = state.lots.find(l => l.id === 'LOT-B');
+    const a = state.lots.find(l => l.id === 'LOT-A');
+    const bRef = Math.min(50, b.alloc - b.refunded);
+    const aRef = Math.min(50 - bRef, a.alloc - a.refunded);
+    if (bRef + aRef <= 0) { state.lastMsg = '422 Unprocessable: 返還可能な元充当枠がありません。'; render(); return; }
+    b.rem += bRef; b.refunded += bRef;
+    a.rem += aRef; a.refunded += aRef;
+    state.clock = '2026-07-25'; state.seq++; state.step = 3;
+    state.txs.push({ seq: state.seq, date: '07/25 11:20', type: 'RETURN_REFUND (LIFO部分返還)', delta: '+' + (bRef + aRef) + ' pt', detail: 'LOT-B +' + bRef + ' pt, LOT-A +' + aRef + ' pt (逆順復元)' });
+    state.lastKey = 'idem-return-0725-01';
+    state.lastMsg = 'POST /v1/returns (50 pt) → 201 Created: LOT-B +' + bRef + ' pt, LOT-A +' + aRef + ' pt (wallet_seq=' + state.seq + ')';
+    render();
+  }
+
+  function expireAug1() {
+    state.clock = '2026-08-01';
+    const a = state.lots.find(l => l.id === 'LOT-A');
+    const exp = a ? a.rem : 0;
+    if (exp > 0) {
+      a.rem = 0; state.seq++;
+      state.txs.push({ seq: state.seq, date: '08/01 00:00', type: 'EXPIRE (期限失効)', delta: '−' + exp + ' pt', detail: 'LOT-A −' + exp + ' pt (7月末期限到来)' });
+      state.lastMsg = 'JOB /v1/expirations (08/01 00:00 JST) → LOT-A −' + exp + ' pt 失効確定 (wallet_seq=' + state.seq + ')';
+    } else {
+      state.lastMsg = '基準日時を 2026-08-01 JST に進めました（失効対象 0 pt）';
+    }
+    state.step = 4;
+    render();
+  }
+
+  function refund40PostExp() {
+    state.clock = '2026-08-03';
+    const a = state.lots.find(l => l.id === 'LOT-A');
+    const canRef = Math.min(40, a.alloc - a.refunded);
+    if (canRef <= 0) { state.lastMsg = '422 Unprocessable: LOT-Aの未返還充当枠を超えています。'; render(); return; }
+    a.refunded += canRef; state.seq++; state.step = 5;
+    state.txs.push({ seq: state.seq, date: '08/03 13:15', type: 'RETURN_AND_EXPIRE (期限後返還・同時失効)', delta: '+' + canRef + ' / −' + canRef + ' pt', detail: 'LOT-A +' + canRef + ' pt 返還と同時に期限超過のため −' + canRef + ' pt 失効' });
+    state.lastKey = 'idem-return-0803-01';
+    state.lastMsg = 'POST /v1/returns (40 pt @ 08/03) → 201 Created: LOT-A +' + canRef + ' pt 返還 ＆ −' + canRef + ' pt 即時失効 (wallet_seq=' + state.seq + ')';
+    render();
+  }
+
+  document.getElementById('sim-btn-next').addEventListener('click', () => {
+    const desc = document.getElementById('sim-step-desc');
+    if (state.step === 2) {
+      refund50();
+      desc.textContent = 'ステップ4/6 完了（7/25 部分返還 +50pt → Bに30pt・Aに20pt復元、残高100pt）。次は 8/01 失効バッチです。';
+    } else if (state.step === 3) {
+      expireAug1();
+      desc.textContent = 'ステップ5/6 完了（8/01 00:00 JSTにLOT-Aの20ptが失効、残高80pt）。次は 8/03 期限後返還です。';
+    } else if (state.step === 4) {
+      refund40PostExp();
+      desc.textContent = '全6ステップ完了（8/03 LOT-Aへ+40pt返還と同時に−40pt失効、残高80pt不変）。②テナント運営ポータルでAI回答ドラフトを確認できます。';
+    } else {
+      resetState(); render();
+      desc.textContent = '初期状態（7/20 利用後 50pt）にリセットしました。';
+    }
+  });
+
+  document.getElementById('sim-btn-clawback').addEventListener('click', () => {
+    state.seq++;
+    const b = state.lots.find(l => l.id === 'LOT-B');
+    const unused = Math.min(b ? b.rem : 0, 80);
+    if (b) b.rem -= unused;
+    const unrec = 80 - unused;
+    state.holdReview = true;
+    state.reviewCase = {
+      id: 'REV-2026-089',
+      unrecovered: unrec,
+      summary: 'キャンペーン商品の返品により取消目標 80 pt 発生。未使用 ' + unused + ' pt を取消し、消費済みで回収不能な ' + unrec + ' pt を要審査化。',
+      aiRisk: '中リスク（スコア 0.62）：過去1年間の返品率は低いため、次回付与相殺での承認を推奨。'
+    };
+    state.txs.push({ seq: state.seq, date: state.clock + ' 19:00', type: 'CLAWBACK_HOLD (獲得取消・要審査)', delta: '−' + unused + ' pt (未回収 ' + unrec + ' pt)', detail: 'LOT-B −' + unused + ' pt 取消、未回収 ' + unrec + ' pt を review_case 起票' });
+    state.lastMsg = 'POST /v1/returns (Clawback 80 pt) → 未使用 ' + unused + ' pt 取消 ＋ 未回収 ' + unrec + ' pt を要審査化 (wallet_seq=' + state.seq + ')';
+    render();
+  });
+
+  document.getElementById('sim-btn-reset').addEventListener('click', () => { resetState(); render(); });
+  document.getElementById('sim-btn-earn').addEventListener('click', () => {
+    state.seq++;
+    const id = 'LOT-C' + state.seq;
+    state.lots.push({ id, label: '購買付与 (2,450円 · 通常24+施策49)', earned: state.clock, expires: '2026-09-30', init: 73, rem: 73, refunded: 0, alloc: 0, color: '#2b7a78' });
+    state.txs.push({ seq: state.seq, date: state.clock + ' 12:40', type: 'EARN (購買付与)', delta: '+73 pt', detail: id + ' +73 pt (9月末期限)' });
+    state.lastKey = 'idem-earn-' + state.seq;
+    state.lastMsg = 'POST /v1/earns (2,450 JPY) → 201 Created: ' + id + ' +73 pt (wallet_seq=' + state.seq + ')';
+    render();
+  });
+  document.getElementById('sim-btn-redeem').addEventListener('click', () => {
+    if (state.holdReview) { state.lastMsg = '423 Locked: 要審査保留中のため利用不可。②テナント運営ポータルで決裁してください。'; render(); return; }
+    const avail = availTotal();
+    if (avail < 40) { state.lastMsg = '422 Unprocessable: 残高不足 (必要 40 pt / 現在 ' + avail + ' pt)'; render(); return; }
+    let need = 40; const used = [];
+    state.lots.filter(l => l.rem > 0 && !isExpired(l.expires))
+      .sort((x, y) => x.expires.localeCompare(y.expires) || x.earned.localeCompare(y.earned) || x.id.localeCompare(y.id))
+      .forEach(l => { if (need > 0) { const take = Math.min(l.rem, need); l.rem -= take; l.alloc += take; need -= take; used.push(l.id + ' −' + take + ' pt'); } });
+    state.seq++;
+    state.txs.push({ seq: state.seq, date: state.clock + ' 14:15', type: 'REDEEM (FEFO利用)', delta: '−40 pt', detail: used.join(', ') });
+    state.lastKey = 'idem-redeem-' + state.seq;
+    state.lastMsg = 'POST /v1/redemptions (40 pt) → 201 Created: ' + used.join(', ') + ' (wallet_seq=' + state.seq + ')';
+    render();
+  });
+  document.getElementById('sim-btn-refund50').addEventListener('click', refund50);
+  document.getElementById('sim-btn-aug1').addEventListener('click', expireAug1);
+  document.getElementById('sim-btn-refund40').addEventListener('click', refund40PostExp);
+  document.getElementById('sim-btn-idem').addEventListener('click', () => {
+    state.lastMsg = '🔁 同一 Idempotency-Key (' + state.lastKey + ') 再送 → 200 OK (command_result 保存済応答を返却、wallet_seq=' + state.seq + ' 不変・二重反映0件)';
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

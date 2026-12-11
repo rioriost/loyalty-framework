@@ -1,0 +1,128 @@
+openapi: 3.1.0
+info:
+  title: HorizonDB SaaS Control Plane API
+  version: 1.2.0
+  description: >
+    Frozen Wave 0 OpenAPI 3.1 contract for the SaaS Provider Portal (Control Plane).
+    Supports provisioning new tenants with Deployment Stamps as the default isolation
+    architecture and Shared Cluster + RLS as the selectable architecture.
+servers:
+  - url: http://localhost:8080
+    description: Control Plane API Router
+paths:
+  /control-plane/v1/tenants:
+    get:
+      summary: List all provisioned SaaS tenants and their HorizonDB/OneLake health
+      responses:
+        "200":
+          description: List of tenants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenants]
+                properties:
+                  tenants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TenantProvisionRecord"
+    post:
+      summary: Provision a new tenant (defaults to DeploymentStamp; SharedRls selectable)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, tenant_name, industry]
+              properties:
+                tenant_id: { type: string, pattern: "^[a-z0-9-]+$" }
+                tenant_name: { type: string }
+                industry: { type: string, enum: [Retail, Card, Telecom, Dining, Entertainment] }
+                isolation_mode:
+                  type: string
+                  enum: [DeploymentStamp, SharedRls]
+                  default: DeploymentStamp
+                region: { type: string, default: japaneast }
+                reader_replicas: { type: integer, default: 2, minimum: 1, maximum: 15 }
+      responses:
+        "201":
+          description: Tenant provisioned and registered in control_plane.tenant_registry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantProvisionRecord"
+
+  /control-plane/v1/tenants/{tenant_id}:
+    get:
+      summary: Get tenant isolation architecture, Bicep output manifest, and Fabric Mirroring lag
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Tenant details
+
+  /control-plane/v1/tenants/{tenant_id}/verify-isolation:
+    post:
+      summary: Run live isolation self-test (Stamp VNet/MI boundary check or Shared RLS Fail-closed probe)
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Isolation check report
+
+components:
+  schemas:
+    TenantProvisionRecord:
+      type: object
+      required:
+        - tenant_id
+        - tenant_name
+        - industry
+        - isolation_mode
+        - writer_endpoint
+        - reader_endpoint
+        - key_vault_uri
+        - managed_identity_client_id
+        - onelake_mirror_status
+        - status
+        - bicep_outputs
+      properties:
+        tenant_id: { type: string }
+        tenant_name: { type: string }
+        industry: { type: string }
+        isolation_mode:
+          type: string
+          enum: [DeploymentStamp, SharedRls]
+          default: DeploymentStamp
+        stamp_id: { type: [string, "null"] }
+        writer_endpoint: { type: string }
+        reader_endpoint: { type: string }
+        key_vault_uri: { type: string }
+        managed_identity_client_id: { type: string }
+        onelake_mirror_status: { type: string }
+        status: { type: string }
+        bicep_outputs:
+          type: object
+          required:
+            - isolationMode
+            - stampId
+            - writerFqdn
+            - readerFqdn
+            - keyVaultUri
+            - managedIdentityClientId
+            - onelakeWorkspaceId
+          properties:
+            isolationMode: { type: string }
+            stampId: { type: string }
+            writerFqdn: { type: string }
+            readerFqdn: { type: string }
+            keyVaultUri: { type: string }
+            managedIdentityClientId: { type: string }
+            onelakeWorkspaceId: { type: string }

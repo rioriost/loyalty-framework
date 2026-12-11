@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: HorizonDB Loyalty Core, Tenant Admin & Member API
+  version: 1.2.0
+  description: >
+    Frozen Wave 0 OpenAPI 3.1 contract for Loyalty Ledger operations, Member PWA,
+    and Tenant Admin Portal (PII masking/decrypt, AI RAG assistant, Clawback review
+    resolution, and Fabric campaign simulation).
+servers:
+  - url: http://localhost:8080
+    description: Local Rust Axum API Server (SA-3)
+paths:
+  /v1/earns:
+    post:
+      summary: Grant points into a new PointLot with optional sharded campaign budget
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IsolationModeHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/DebugTxTimeHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wallet_id, tx_id, lot_id, points, expires_epoch]
+              properties:
+                wallet_id: { type: string }
+                tx_id: { type: string }
+                lot_id: { type: string }
+                points: { type: integer, minimum: 1 }
+                expires_epoch: { type: integer }
+                campaign_id: { type: [string, "null"] }
+      responses:
+        "200":
+          description: Earn processed deterministically
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerCommandResponse"
+
+  /v1/redemptions:
+    post:
+      summary: Redeem points strictly in FEFO order (expires_epoch ASC, earned_epoch ASC, lot_id ASC)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IsolationModeHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/DebugTxTimeHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wallet_id, tx_id, points]
+              properties:
+                wallet_id: { type: string }
+                tx_id: { type: string }
+                points: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Redemption succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerCommandResponse"
+        "409":
+          description: Insufficient balance (full atomic rejection)
+
+  /v1/returns:
+    post:
+      summary: Process LIFO partial return or Earn cancellation (Clawback)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IsolationModeHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/DebugTxTimeHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wallet_id, tx_id, mode, ref_tx_id, points]
+              properties:
+                wallet_id: { type: string }
+                tx_id: { type: string }
+                mode: { type: string, enum: [PARTIAL_RETURN, CLAWBACK] }
+                ref_tx_id: { type: string }
+                target_lot_id: { type: [string, "null"] }
+                points: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Return or Clawback processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerCommandResponse"
+
+  /v1/adjustments:
+    post:
+      summary: Privileged manual balance adjustment with dual-control approver & Confidential Ledger audit
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - $ref: "#/components/parameters/IsolationModeHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: X-Actor-Id
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Approver-Id
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wallet_id, tx_id, lot_id, delta_points, expires_epoch, reason]
+              properties:
+                wallet_id: { type: string }
+                tx_id: { type: string }
+                lot_id: { type: string }
+                delta_points: { type: integer }
+                expires_epoch: { type: integer }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Adjustment recorded and audited
+        "403":
+          description: Rejected when X-Actor-Id == X-Approver-Id (segregation of duties violation)
+
+  /v1/wallets/{wallet_id}:
+    get:
+      summary: Get wallet summary, expiration buckets, active lots, and recent ledger transactions
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: wallet_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Wallet state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletViewResponse"
+
+  /v1/transactions/{tx_id}:
+    get:
+      summary: Get transaction detail and per-lot delta breakdown
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: tx_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Transaction detail
+
+  /v1/wallets/{wallet_id}/qr-token:
+    post:
+      summary: Issue short-lived (60s) one-time HMAC QR token for Member Mobile PWA
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: wallet_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: One-time QR token payload
+
+  /v1/reviews:
+    get:
+      summary: List Clawback shortfall review cases for Tenant Admin Portal
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      responses:
+        "200":
+          description: List of review cases
+
+  /v1/reviews/{case_id}/resolve:
+    post:
+      summary: Resolve an unrecovered Clawback review case (WAIVED / DEBT_RECORDED / RECOVERED)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: case_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolution, resolved_by, note]
+              properties:
+                resolution: { type: string, enum: [WAIVED, DEBT_RECORDED, RECOVERED] }
+                resolved_by: { type: string }
+                note: { type: string }
+      responses:
+        "200":
+          description: Review case updated
+
+  /v1/members/{member_pseudo_id}/pii-decrypt:
+    post:
+      summary: Decrypt AEAD PII via tenant Key Vault key (requires PRIV_AUDIT role; logs to Confidential Ledger)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+        - name: member_pseudo_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Actor-Role
+          in: header
+          required: true
+          schema: { type: string, enum: [CS_OPERATOR, PRIV_AUDIT] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket_id, reason]
+              properties:
+                ticket_id: { type: string }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Returns masked PII for CS_OPERATOR or decrypted PII + ledger proof for PRIV_AUDIT
+
+  /v1/ai/cs-draft:
+    post:
+      summary: Generate grounded CS inquiry response using azure_ai + pg_diskann (tenant_id filtered)
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [wallet_id, inquiry_text]
+              properties:
+                wallet_id: { type: string }
+                inquiry_text: { type: string }
+      responses:
+        "200":
+          description: Grounded draft answer with policy citations and transaction references
+
+  /v1/ai/campaign-sim:
+    post:
+      summary: Convert natural language campaign rule into DSL and estimate point liability via Fabric mirror stats
+      parameters:
+        - $ref: "#/components/parameters/TenantIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [natural_language_prompt, total_budget_points]
+              properties:
+                natural_language_prompt: { type: string }
+                total_budget_points: { type: integer }
+      responses:
+        "200":
+          description: Generated campaign DSL, 128-shard allocation, and Fabric projected budget consumption
+
+components:
+  parameters:
+    TenantIdHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string }
+    IsolationModeHeader:
+      name: X-Isolation-Mode
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [DeploymentStamp, SharedRls]
+        default: DeploymentStamp
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string }
+    DebugTxTimeHeader:
+      name: X-Debug-Tx-Time
+      in: header
+      required: false
+      schema: { type: integer }
+  schemas:
+    LedgerCommandResponse:
+      type: object
+      required:
+        - status
+        - idempotent_replay
+        - wallet_id
+        - wallet_seq
+        - available_balance
+        - review_debt_total
+        - lots
+        - deltas
+      properties:
+        status: { type: string, enum: [OK, ERROR] }
+        error_code: { type: [string, "null"] }
+        idempotent_replay: { type: boolean }
+        wallet_id: { type: string }
+        wallet_seq: { type: integer }
+        available_balance: { type: integer }
+        review_debt_total: { type: integer }
+        lots:
+          type: array
+          items:
+            $ref: "#/components/schemas/LotSnapshot"
+        deltas:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeltaItem"
+    LotSnapshot:
+      type: object
+      required: [lot_id, earned_at, expires_at, initial_points, remaining_points, expired_points]
+      properties:
+        lot_id: { type: string }
+        earned_at: { type: integer }
+        expires_at: { type: integer }
+        initial_points: { type: integer }
+        remaining_points: { type: integer }
+        expired_points: { type: integer }
+    DeltaItem:
+      type: object
+      required: [lot_id, delta, reason]
+      properties:
+        lot_id: { type: string }
+        delta: { type: integer }
+        reason: { type: string }
+    WalletViewResponse:
+      type: object
+      required: [wallet, lots, recent_transactions]
+      properties:
+        wallet: { type: object }
+        lots: { type: array, items: { type: object } }
+        recent_transactions: { type: array, items: { type: object } }

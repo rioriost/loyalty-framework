@@ -1,0 +1,123 @@
+{
+  "$schema": "https://learn.microsoft.com/en-us/fabric/database/horizondb/schemas/onelake-mirroring-v1.json",
+  "name": "loyalty-horizondb-onelake-mirroring",
+  "version": "1.2.0",
+  "description": "Microsoft Fabric Database Mirroring definition for Azure HorizonDB Loyalty Ledger. Replicates non-PII operational ledger tables in near-real-time to OneLake Delta Parquet for Direct Lake BI, point liability accounting, and campaign simulation, while strictly excluding pii_vault.member_pii.",
+  "source": {
+    "type": "AzureHorizonDB",
+    "engineVersion": "17",
+    "architecture": "DatabaseAsALog",
+    "authentication": {
+      "mode": "UserAssignedManagedIdentity",
+      "passwordAuthAllowed": false
+    },
+    "cdc": {
+      "publicationName": "pub_fabric_onelake_loyalty",
+      "replicationSlotName": "slot_fabric_onelake_mirror",
+      "includePartitionedTables": true,
+      "publishViaPartitionRoot": true
+    }
+  },
+  "destination": {
+    "type": "MicrosoftFabricMirroredDatabase",
+    "storageFormat": "DeltaParquet",
+    "compressionCodec": "ZSTD",
+    "vOrderOptimization": true,
+    "sqlAnalyticsEndpointEnabled": true,
+    "directLakeSemanticModelEnabled": true,
+    "isolationModes": {
+      "DeploymentStamp": {
+        "workspaceTopology": "DedicatedWorkspacePerStamp",
+        "onelakeSecurityRlsRequired": false
+      },
+      "SharedRls": {
+        "workspaceTopology": "SharedPoolWorkspaceWithOneLakeSecurity",
+        "onelakeSecurityRlsRequired": true,
+        "onelakeRlsScript": "infra/fabric/onelake-rls.sql"
+      }
+    }
+  },
+  "securityPolicy": {
+    "allowPiiReplication": false,
+    "requireCompositeKeyLeadingTenantId": true,
+    "excludedSchemas": [
+      "pii_vault",
+      "control_plane"
+    ],
+    "excludedTables": [
+      "pii_vault.member_pii"
+    ],
+    "exclusionRationale": "pii_vault.member_pii stores AEAD-encrypted PII and HMAC blind indexes subject to member crypto-shredding. Replicating pii_vault.member_pii to immutable OneLake Delta Parquet logs would violate PII boundary isolation and GDPR/APPI right-to-erasure guarantees."
+  },
+  "includedTables": [
+    {
+      "schema": "loyalty",
+      "table": "program",
+      "fullTableName": "loyalty.program",
+      "primaryKey": ["tenant_id", "program_id"],
+      "partitionStrategy": "NonPartitioned",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false
+    },
+    {
+      "schema": "loyalty",
+      "table": "wallet",
+      "fullTableName": "loyalty.wallet",
+      "primaryKey": ["tenant_id", "wallet_id"],
+      "partitionStrategy": "NonPartitioned",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false,
+      "notes": "Uses pseudonymous member_pseudo_id only; never contains raw PII."
+    },
+    {
+      "schema": "loyalty",
+      "table": "point_lot",
+      "fullTableName": "loyalty.point_lot",
+      "primaryKey": ["tenant_id", "lot_id"],
+      "partitionStrategy": "NonPartitioned",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false,
+      "notes": "Used in Fabric for FEFO point liability provisioning and expiration cohort analytics."
+    },
+    {
+      "schema": "loyalty",
+      "table": "ledger_tx",
+      "fullTableName": "loyalty.ledger_tx",
+      "primaryKey": ["tenant_id", "tx_id", "created_at"],
+      "partitionStrategy": "MonthlyRangeByCreatedAt",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false
+    },
+    {
+      "schema": "loyalty",
+      "table": "lot_entry",
+      "fullTableName": "loyalty.lot_entry",
+      "primaryKey": ["tenant_id", "entry_id", "created_at"],
+      "partitionStrategy": "MonthlyRangeByCreatedAt",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false
+    },
+    {
+      "schema": "loyalty",
+      "table": "return_line",
+      "fullTableName": "loyalty.return_line",
+      "primaryKey": ["tenant_id", "return_tx_id", "lot_id"],
+      "partitionStrategy": "NonPartitioned",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false
+    },
+    {
+      "schema": "loyalty",
+      "table": "review_case",
+      "fullTableName": "loyalty.review_case",
+      "primaryKey": ["tenant_id", "case_id"],
+      "partitionStrategy": "NonPartitioned",
+      "deltaPartitionColumns": ["tenant_id"],
+      "containsPii": false
+    }
+  ],
+  "sloTargets": {
+    "maxReplicationLagSeconds": 15,
+    "zeroOltpWriterImpact": true
+  }
+}

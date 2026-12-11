@@ -1,0 +1,38 @@
+version: "3.9"
+
+services:
+  horizondb-stamp-a:
+    image: postgres:17-alpine
+    container_name: horizondb-stamp-a
+    environment:
+      POSTGRES_USER: loyalty_admin
+      POSTGRES_PASSWORD: loyalty_dev_password
+      POSTGRES_DB: loyalty_stamp_a
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./contracts/sql-contract.sql:/docker-entrypoint-initdb.d/00_contract.sql:ro
+      - ./db/migrations:/docker-entrypoint-initdb.d/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U loyalty_admin -d loyalty_stamp_a"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  horizondb-shared-rls:
+    image: postgres:17-alpine
+    container_name: horizondb-shared-rls
+    environment:
+      POSTGRES_USER: loyalty_admin
+      POSTGRES_PASSWORD: loyalty_dev_password
+      POSTGRES_DB: loyalty_shared_rls
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./contracts/sql-contract.sql:/docker-entrypoint-initdb.d/00_contract.sql:ro
+      - ./db/migrations:/docker-entrypoint-initdb.d/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U loyalty_admin -d loyalty_shared_rls"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

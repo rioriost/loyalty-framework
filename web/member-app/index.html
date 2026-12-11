@@ -1,0 +1,1259 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#103c3d">
+  <link rel="manifest" href="/member-app/manifest.json">
+  <title>③ 会員ポイントウォレット Webアプリ (PWA) ＆ POS/EC取引シミュレータ | HorizonDB</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f2f5f3;
+      color: #152e2d;
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+    }
+    code, .mono {
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* =========================================================================
+       Unified Top Navigation & Context Bar (Clean, Single-Header Chrome)
+       ========================================================================= */
+    .topbar {
+      background: #103c3d;
+      color: #f6f5e9;
+      padding: 10px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid #255852;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: 0.01em; }
+    .tag {
+      background: rgba(229, 172, 94, 0.18);
+      color: #f3c27e;
+      border: 1px solid rgba(229, 172, 94, 0.45);
+      padding: 2px 8px;
+      border-radius: 99px;
+      font: 700 11px ui-monospace, monospace;
+    }
+    .navtabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .navtabs a {
+      background: rgba(255, 255, 255, 0.08);
+      color: #d6ebe3;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 6px;
+      padding: 6px 12px;
+      text-decoration: none;
+      font: 600 12px/1.2 -apple-system, sans-serif;
+      transition: background 0.15s ease;
+    }
+    .navtabs a:hover { background: rgba(255, 255, 255, 0.14); }
+    .navtabs a[aria-current="page"] {
+      background: #e5ac5e;
+      color: #103c3d;
+      border-color: #e5ac5e;
+    }
+    .navtabs a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible {
+      outline: 2px solid #e5ac5e;
+      outline-offset: 2px;
+    }
+
+    /* Main Workspace Layout */
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 24px 24px 40px;
+    }
+    .splitview {
+      display: grid;
+      grid-template-columns: 392px 1fr;
+      gap: 32px;
+      align-items: start;
+    }
+
+    /* =========================================================================
+       Apple-Inspired Smartphone Frame (Fixed 760px Viewport + Real Tab Bar)
+       ========================================================================= */
+    .phone-frame {
+      width: 392px;
+      height: 768px;
+      border: 10px solid #1a2426;
+      border-radius: 44px;
+      background: #f4f6f8;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(16, 40, 42, 0.18), 0 2px 8px rgba(16, 40, 42, 0.08);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    /* iOS Status Bar */
+    .phone-statusbar {
+      background: #102a2b;
+      color: #ffffff;
+      padding: 8px 22px 6px;
+      font: 600 12px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .phone-notch {
+      width: 84px;
+      height: 18px;
+      background: #0a1415;
+      border-radius: 99px;
+    }
+
+    /* Compact Rank-Themed App Header */
+    .phone-header {
+      background: linear-gradient(145deg, #13393a 0%, #1f554d 58%, #9e7324 100%);
+      color: #ffffff;
+      padding: 12px 16px 14px;
+      flex-shrink: 0;
+      transition: background 0.25s ease;
+    }
+    .phone-header[data-tier="PLATINUM"] {
+      background: linear-gradient(145deg, #161c28 0%, #2c374b 60%, #58677c 100%);
+    }
+    .phone-header[data-tier="GOLD"] {
+      background: linear-gradient(145deg, #13393a 0%, #225449 55%, #9e7324 100%);
+    }
+    .phone-header[data-tier="SILVER"] {
+      background: linear-gradient(145deg, #1c3545 0%, #34566b 60%, #688394 100%);
+    }
+    .phone-header[data-tier="REGULAR"] {
+      background: linear-gradient(145deg, #103c3d 0%, #1b5e55 65%, #277d6d 100%);
+    }
+
+    .app-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .appname-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .app-logo-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: #f3c27e;
+      color: #103c3d;
+      font: 800 12px/22px -apple-system, sans-serif;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .phone-header .appname {
+      font: 700 13px/1.2 -apple-system, sans-serif;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tier-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 10px;
+      border-radius: 99px;
+      font: 700 11px/1.2 ui-monospace, monospace;
+      background: rgba(255, 255, 255, 0.92);
+      color: #142e2e;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Usable Points Hero (Clean, Spacious, Uncluttered) */
+    .points-hero-card {
+      background: rgba(10, 26, 27, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 14px;
+      padding: 10px 14px;
+    }
+    .points-hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.86);
+    }
+    .rate-pill {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffe7bf;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-weight: 700;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .phone-header .balance {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin: 4px 0 8px;
+    }
+    .balance-main {
+      font: 800 36px/1.05 -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .points-breakdown-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+      padding-top: 7px;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.9);
+    }
+    .points-breakdown-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Expiring-Soon Pill Strip */
+    .expiry-alert-strip {
+      margin-top: 8px;
+      background: rgba(255, 245, 230, 0.96);
+      color: #7c3406;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .expiry-link-btn {
+      border: 0;
+      background: transparent;
+      color: #7c3406;
+      font: 700 11px/1 -apple-system, sans-serif;
+      cursor: pointer;
+      padding: 0;
+      white-space: nowrap;
+      text-decoration: underline;
+    }
+
+    /* Scrollable Phone Body (Shows active tab view cleanly) */
+    .phone-body {
+      padding: 12px 14px 16px;
+      background: #f3f5f7;
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* =========================================================================
+       1. Clean Digital Membership Card (2D QR Code + 1D Barcode)
+       ========================================================================= */
+    .member-card-cassette {
+      background: #ffffff;
+      border: 1px solid #dde5e0;
+      border-radius: 16px;
+      padding: 12px 14px;
+      box-shadow: 0 4px 14px rgba(16, 45, 45, 0.05);
+    }
+    .cassette-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .cassette-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #103c3d;
+      white-space: nowrap;
+    }
+    .code-mode-switch {
+      display: inline-flex;
+      background: #eef2f0;
+      border-radius: 8px;
+      padding: 2px;
+      flex-shrink: 0;
+    }
+    .code-mode-btn {
+      border: 0;
+      background: transparent;
+      color: #426158;
+      font: 600 11px/1.2 -apple-system, sans-serif;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .code-mode-btn[aria-pressed="true"] {
+      background: #ffffff;
+      color: #103c3d;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+
+    .qr-stage-box {
+      background: #ffffff;
+      border: 1px solid #e7eeea;
+      border-radius: 12px;
+      padding: 12px 10px 10px;
+      text-align: center;
+    }
+    .qr-main-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-svg-container {
+      width: 138px;
+      height: 138px;
+      background: #ffffff;
+      border: 2px solid #103c3d;
+      border-radius: 12px;
+      padding: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .qr-svg-container svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      shape-rendering: crispEdges;
+    }
+    .qr-center-badge {
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      background: #103c3d;
+      color: #f3c27e;
+      border: 2px solid #ffffff;
+      font: 800 12px/20px -apple-system, sans-serif;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .barcode-stage {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed #dfe7e2;
+    }
+    .barcode-svg-wrap {
+      max-width: 260px;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: 2px 4px;
+    }
+    .barcode-svg-wrap svg {
+      width: 100%;
+      height: 36px;
+      display: block;
+      shape-rendering: crispEdges;
+    }
+    .barcode-digits {
+      font-size: 11px;
+      color: #36524a;
+      letter-spacing: 0.14em;
+      margin-top: 2px;
+    }
+
+    .cassette-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid #eef3f0;
+      font-size: 11px;
+      color: #46635a;
+    }
+    .timer-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .btn-ghost-sm {
+      border: 1px solid #cbd9d0;
+      background: #f7faf8;
+      color: #195244;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font: 600 11px/1.1 -apple-system, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-bright {
+      background: #fef6e0;
+      color: #7c4a05;
+      border: 1px solid #ebd094;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font: 700 11px/1.1 -apple-system, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       2. Compact Rank Progress Card & Benefits Table
+       ========================================================================= */
+    .rank-progress-card {
+      background: #ffffff;
+      border: 1px solid #dde5e0;
+      border-radius: 14px;
+      padding: 11px 14px;
+      box-shadow: 0 2px 8px rgba(16, 45, 45, 0.03);
+    }
+    .rank-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .rank-progress-bar-bg {
+      height: 8px;
+      background: #e5ede8;
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 7px 0 5px;
+    }
+    .rank-progress-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #195244, #d99b38);
+      border-radius: 99px;
+      width: 40%;
+      transition: width 0.25s ease;
+    }
+    .rank-card-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: #516d64;
+    }
+    .tier-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+      margin-top: 8px;
+    }
+    .tier-table th, .tier-table td {
+      border-bottom: 1px solid #e4ece7;
+      padding: 6px 6px;
+      text-align: left;
+    }
+    .tier-table th {
+      background: #f3f7f4;
+      color: #1f473f;
+      font-weight: 700;
+    }
+    .tier-table tr.active-tier-row {
+      background: #fff9eb;
+      font-weight: 700;
+    }
+
+    /* =========================================================================
+       3. Coupon Cassettes, 4. FEFO Buckets, 5. History Drawers
+       ========================================================================= */
+    .section-card {
+      background: #ffffff;
+      border: 1px solid #dde5e0;
+      border-radius: 14px;
+      padding: 12px 14px;
+      box-shadow: 0 2px 8px rgba(16, 45, 45, 0.03);
+    }
+    .section-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #103c3d;
+    }
+    .coupon-ticket {
+      background: #fcfdfc;
+      border: 1px solid #d5e2da;
+      border-left: 4px solid #d97706;
+      border-radius: 10px;
+      padding: 10px;
+      display: grid;
+      grid-template-columns: 68px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .coupon-ticket:last-child { margin-bottom: 0; }
+    .coupon-stub {
+      background: #fff8eb;
+      border: 1px dashed #eab308;
+      border-radius: 7px;
+      padding: 6px 4px;
+      text-align: center;
+      color: #a16207;
+      font-weight: 800;
+      font-size: 12px;
+      line-height: 1.15;
+    }
+
+    .bucket-bar {
+      display: flex;
+      height: 12px;
+      background: #e5ede8;
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 6px 0 10px;
+    }
+    .bucket-legend {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .bucket-pill {
+      background: #f7faf8;
+      border: 1px solid #dde7e0;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .filter-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .filter-pill {
+      border: 1px solid #cddbd2;
+      background: #f5f8f6;
+      color: #315249;
+      border-radius: 99px;
+      padding: 4px 10px;
+      font: 600 11px/1.2 -apple-system, sans-serif;
+      cursor: pointer;
+    }
+    .filter-pill[aria-pressed="true"] {
+      background: #103c3d;
+      color: #ffffff;
+      border-color: #103c3d;
+    }
+    details.txdrawer {
+      background: #fafcfa;
+      border: 1px solid #dfe8e2;
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    details.txdrawer summary {
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      gap: 8px;
+    }
+    .tx-plus { color: #136f42; font-weight: 700; }
+    .tx-minus { color: #b43c18; font-weight: 700; }
+
+    /* =========================================================================
+       Apple-Inspired Translucent Bottom Tab Bar (5 Tabs)
+       ========================================================================= */
+    .phone-bottom-nav {
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(12px);
+      border-top: 1px solid #d8e2dc;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      padding: 6px 6px 10px;
+      flex-shrink: 0;
+    }
+    .phone-tab-btn {
+      border: 0;
+      background: transparent;
+      color: #5a746b;
+      font: 600 10px/1.2 -apple-system, sans-serif;
+      padding: 5px 2px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+    .phone-tab-btn[aria-selected="true"] {
+      color: #103c3d;
+      background: #e8f2ed;
+      font-weight: 700;
+    }
+    .phone-tab-icon {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .phone-tab-icon svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.85;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* High-Brightness Full-Screen QR Modal */
+    .qr-zoom-modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 22, 23, 0.82);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .qr-zoom-modal[aria-hidden="false"] {
+      display: flex;
+    }
+    .qr-zoom-sheet {
+      background: #ffffff;
+      color: #0b1f20;
+      border-radius: 22px;
+      max-width: 360px;
+      width: 100%;
+      padding: 22px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .qr-zoom-svg-box {
+      width: 220px;
+      height: 220px;
+      margin: 12px auto;
+      padding: 10px;
+      border: 3px solid #103c3d;
+      border-radius: 16px;
+      background: #ffffff;
+    }
+    .qr-zoom-svg-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      shape-rendering: crispEdges;
+    }
+
+    /* =========================================================================
+       Right Column: Calm, Structured Simulator Console
+       ========================================================================= */
+    .sim-column {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #d2ded6;
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: 0 2px 10px rgba(16, 60, 61, 0.04);
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .card-header h2 {
+      font-size: 17px;
+      margin: 0;
+      color: #103c3d;
+      white-space: nowrap;
+    }
+    #hdr-routing-status {
+      max-width: 360px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .context-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      background: #f6faf7;
+      border: 1px solid #dce7df;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+    }
+    .control-field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #426158;
+      margin-bottom: 4px;
+    }
+    .control-field select {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid #b8cbc0;
+      border-radius: 7px;
+      background: #ffffff;
+      color: #152e2d;
+      font: 600 13px/1.2 -apple-system, sans-serif;
+    }
+
+    .scenario-box {
+      background: #eef6f1;
+      border: 1px solid #c5d9cd;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+    }
+    .scenario-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #103c3d;
+      margin-bottom: 8px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      background: #195244;
+      color: #ffffff;
+      border: 1px solid #195244;
+      border-radius: 7px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font: 600 13px/1.2 -apple-system, sans-serif;
+      transition: opacity 0.15s ease;
+    }
+    .btn:hover { opacity: 0.92; }
+    .btn.sec {
+      background: #ffffff;
+      color: #195244;
+      border-color: #9bb5a8;
+    }
+    .btn.amber {
+      background: #b45309;
+      border-color: #b45309;
+      color: #ffffff;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 99px;
+      font: 700 11px ui-monospace, monospace;
+      background: #e6f1eb;
+      color: #175245;
+      border: 1px solid #bdd4c7;
+    }
+
+    .cmd-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .cmd-grid .btn {
+      width: 100%;
+      text-align: left;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+
+    .api-log-box {
+      background: #f7faf8;
+      border: 1px solid #d8e4dc;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-top: 14px;
+      font-size: 12px;
+    }
+
+    /* Clean Non-Overlapping Invariants Strip inside Right Column */
+    .invariants-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #e3ece6;
+      font: 11px/1.35 ui-monospace, monospace;
+      color: #1b4d42;
+    }
+    .inv-pill {
+      background: #f2f8f4;
+      border: 1px solid #cfe0d5;
+      border-radius: 6px;
+      padding: 5px 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Collapsible UI Benchmark Reference */
+    details.ref-accordion {
+      background: #ffffff;
+      border: 1px solid #d2ded6;
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+    details.ref-accordion summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13px;
+      color: #195244;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ref-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 10px;
+    }
+    .ref-table th, .ref-table td {
+      padding: 7px 9px;
+      border-bottom: 1px solid #e2ebe5;
+      text-align: left;
+      vertical-align: top;
+    }
+    .ref-table th {
+      background: #f2f7f4;
+      color: #1c473e;
+    }
+
+    @media (max-width: 960px) {
+      .splitview { grid-template-columns: 1fr; justify-items: center; }
+      .sim-column { width: 100%; }
+      .cmd-grid, .context-controls, .invariants-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="tag">TIER 3 · MEMBER PWA</span>
+      <h1>③ 会員ポイントウォレット Webアプリ ＆ POS/EC取引シミュレータ</h1>
+    </div>
+    <nav class="navtabs" aria-label="3層ポータル切替">
+      <a href="/control-plane/">① SaaS事業者ポータル</a>
+      <a href="/tenant-admin/">② テナント運営ポータル</a>
+      <a href="/member-app/" aria-current="page">③ 会員向けWebアプリ</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="splitview">
+      <!-- ===================================================================
+           Left Column: Apple-Inspired Smartphone Loyalty App (392×768 Viewport)
+           =================================================================== -->
+      <section aria-label="会員向けスマホポイントウォレットPWA">
+        <div class="phone-frame">
+          <!-- Smartphone Status Bar -->
+          <div class="phone-statusbar" aria-hidden="true">
+            <span>9:41</span>
+            <div class="phone-notch"></div>
+            <span>5G 100%</span>
+          </div>
+
+          <!-- Compact Rank-Themed Header -->
+          <div class="phone-header" id="pwa-header-surface" data-tier="GOLD">
+            <div class="app-topbar">
+              <div class="appname-wrap">
+                <span class="app-logo-dot" aria-hidden="true">P</span>
+                <span class="appname" id="pwa-tenant-title">A社リテール・マート 公式アプリ</span>
+              </div>
+              <span class="tier-badge" id="pwa-tier-badge">👑 GOLD</span>
+            </div>
+
+            <!-- Usable Points Hero Card -->
+            <div class="points-hero-card">
+              <div class="points-hero-top">
+                <span>使えるポイント（<strong id="pwa-clock-label">2026-07-20</strong>）</span>
+                <span class="rate-pill">1pt = 1円相当</span>
+              </div>
+              <div class="balance">
+                <div>
+                  <span id="pwa-avail-balance" class="balance-main tabular">50</span>
+                  <small style="font-size:15px;font-weight:700;margin-left:2px">pt</small>
+                </div>
+                <span style="font-size:12px;color:rgba(255,255,255,0.88);font-weight:600" id="pwa-yen-equiv">50円相当</span>
+              </div>
+              <div class="points-breakdown-grid">
+                <div class="points-breakdown-item">
+                  <span>通常ポイント</span>
+                  <strong class="mono" id="pwa-regular-pts">50 pt</strong>
+                </div>
+                <div class="points-breakdown-item">
+                  <span>期間限定（≤30日）</span>
+                  <strong class="mono" id="pwa-limited-pts" style="color:#ffd899">0 pt</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- Expiring-Soon Notice -->
+            <div class="expiry-alert-strip" role="status" aria-live="polite">
+              <span><span id="pwa-nearest-expiry">最短失効: 2026-08-31 に 50 pt 失効</span></span>
+              <button type="button" class="expiry-link-btn" id="link-jump-lots">有効期限内訳 ›</button>
+            </div>
+          </div>
+
+          <!-- Scrollable Phone Body (Displays only the active tab's content) -->
+          <div class="phone-body">
+            <!-- Clawback Review Alert Banner (shown only when review_debt_total > 0) -->
+            <div id="pwa-review-banner" role="alert" style="display:none;background:#fbe6e2;color:#7d1d13;border:1px solid #eba89e;padding:8px 10px;border-radius:10px;font-size:11px;font-weight:600">
+              返品に伴うポイント取消の確認中（要審査）です。②運営ポータルで決裁できます。
+            </div>
+
+            <!-- 1. Digital Membership Card Cassette (Home Tab) -->
+            <div class="member-card-cassette" id="sec-card-cassette">
+              <div class="cassette-header">
+                <span class="cassette-title">デジタル会員証</span>
+                <div class="code-mode-switch" role="group" aria-label="会員証コード表示切替">
+                  <button type="button" class="code-mode-btn" id="mode-btn-both" aria-pressed="true">両方</button>
+                  <button type="button" class="code-mode-btn" id="mode-btn-qr" aria-pressed="false">QRコード</button>
+                  <button type="button" class="code-mode-btn" id="mode-btn-bar" aria-pressed="false">バーコード</button>
+                </div>
+              </div>
+
+              <div class="qr-stage-box">
+                <!-- Real ISO/IEC 18004 2D QR Code SVG (Centered, Clean) -->
+                <div class="qr-main-stage" id="qr-main-stage">
+                  <div class="qr-svg-container" id="qr-svg-box" role="img" aria-label="ワンタイム会員QRコード"></div>
+                </div>
+
+                <!-- 1D Code-128 Barcode Stage -->
+                <div class="barcode-stage" id="barcode-stage">
+                  <div class="barcode-svg-wrap" id="barcode-svg-box" role="img" aria-label="会員1次元バーコード"></div>
+                  <div id="qr-barcode-bars" class="mono" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">|||| ||| |||| || ||||| ||| ||||</div>
+                  <div class="mono barcode-digits" id="barcode-human-digits">8800 4853 0922</div>
+                </div>
+              </div>
+
+              <div class="cassette-footer">
+                <div class="timer-group">
+                  <span>更新まで <strong class="mono" id="qr-countdown">60</strong>秒</span>
+                  <button type="button" class="btn-ghost-sm" id="btn-refresh-qr">↻ 更新</button>
+                </div>
+                <button type="button" class="btn-bright" id="btn-open-qr-zoom">☀ 明るく拡大</button>
+              </div>
+              <!-- Preserved hidden token & metadata nodes for E2E & diagnostics -->
+              <div id="qr-token-str" hidden></div>
+              <span id="pwa-member-number" hidden>8800-4853-0922</span>
+            </div>
+
+            <!-- 2. Member Rank Progress Card (Shown on Home & Rank Tabs) -->
+            <div class="rank-progress-card" id="sec-rank-card">
+              <div class="rank-card-top">
+                <strong style="color:#103c3d;white-space:nowrap">会員ランク進捗</strong>
+                <span class="mono" style="font-size:11px;color:#195244;font-weight:700" id="pwa-next-tier-summary">PLATINUMまで あと 300 pt</span>
+              </div>
+              <div class="rank-progress-bar-bg" role="progressbar" aria-label="次の会員ランクまでの進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" id="pwa-rank-progressbar">
+                <div class="rank-progress-bar-fill" id="pwa-rank-progress-fill"></div>
+              </div>
+              <div class="rank-card-meta">
+                <span id="pwa-rank-period">獲得累計: 200 pt（購買 15,000円相当で昇格）</span>
+                <span id="pwa-rank-pct" class="mono">40%</span>
+              </div>
+              <details id="pwa-rank-details" style="margin-top:8px;font-size:11px;display:none">
+                <summary style="cursor:pointer;color:#195244;font-weight:700">ランク別特典・還元率一覧を表示</summary>
+                <table class="tier-table" aria-label="会員ランク別特典表">
+                  <thead>
+                    <tr>
+                      <th>ランク</th>
+                      <th>年間条件</th>
+                      <th>還元率</th>
+                      <th>特典</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pwa-tier-tbody">
+                    <tr data-row-tier="REGULAR">
+                      <td>REGULAR</td>
+                      <td>入会時〜</td>
+                      <td class="mono">1.0%</td>
+                      <td>1pt＝1円利用</td>
+                    </tr>
+                    <tr data-row-tier="SILVER">
+                      <td>SILVER</td>
+                      <td>100pt〜</td>
+                      <td class="mono">1.5%</td>
+                      <td>月1回 +20ptクーポン</td>
+                    </tr>
+                    <tr data-row-tier="GOLD" class="active-tier-row">
+                      <td>GOLD</td>
+                      <td>200pt〜</td>
+                      <td class="mono">2.0%</td>
+                      <td>週末 +2%・誕生月特典</td>
+                    </tr>
+                    <tr data-row-tier="PLATINUM">
+                      <td>PLATINUM</td>
+                      <td>500pt〜</td>
+                      <td class="mono">3.0%</td>
+                      <td>常時3倍・特別招待</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+            </div>
+
+            <!-- 3. Coupon Cassettes (Shown on Coupon Tab) -->
+            <div class="section-card" id="sec-coupon-list" aria-label="保有クーポン・キャンペーン" style="display:none">
+              <div class="section-card-head">
+                <span>獲得クーポン・キャンペーン</span>
+                <span style="font-size:11px;font-weight:500;color:#516d64">ワンタップで即時付与</span>
+              </div>
+              <div class="coupon-ticket">
+                <div class="coupon-stub">+73 pt<br><small style="font-weight:600;font-size:9px">購買特典</small></div>
+                <div style="font-size:11px;min-width:0">
+                  <div style="font-weight:700;color:#123e3d">週末限定 +2%ボーナス</div>
+                  <div style="color:#516d64;font-size:10px">2,450円お買上げ相当 · 11/30期限</div>
+                </div>
+                <button type="button" class="btn" id="btn-coupon-earn73" style="padding:6px 10px;font-size:11px">獲得</button>
+              </div>
+              <div class="coupon-ticket">
+                <div class="coupon-stub">+100 pt<br><small style="font-weight:600;font-size:9px">期間限定</small></div>
+                <div style="font-size:11px;min-width:0">
+                  <div style="font-weight:700;color:#123e3d">会員証提示スタンプ特典</div>
+                  <div style="color:#b45309;font-size:10px;font-weight:600">期間限定（2026-07-31失効）</div>
+                </div>
+                <button type="button" class="btn sec" id="btn-coupon-limited100" style="padding:6px 10px;font-size:11px">獲得</button>
+              </div>
+            </div>
+
+            <!-- 4. Expiration Bucket Bar & Per-Lot FEFO Breakdown (Shown on Lots Tab) -->
+            <div class="section-card" id="sec-lot-buckets" style="display:none">
+              <div class="section-card-head">
+                <span>有効期限別ポイント内訳</span>
+                <span style="font-size:11px;font-weight:500;color:#516d64">FEFO自動消費順</span>
+              </div>
+              <div class="bucket-bar" id="pwa-bucket-bar" role="img" aria-label="3色有効期限バケットバー"></div>
+              <div class="bucket-legend">
+                <div class="bucket-pill">
+                  <span style="color:#c94a29">●</span> 30日以内<br>
+                  <strong class="mono" id="bucket-30d">0 pt</strong>
+                </div>
+                <div class="bucket-pill">
+                  <span style="color:#da9853">●</span> 31〜90日<br>
+                  <strong class="mono" id="bucket-90d">0 pt</strong>
+                </div>
+                <div class="bucket-pill">
+                  <span style="color:#2b7a78">●</span> 91日以上<br>
+                  <strong class="mono" id="bucket-over90d">0 pt</strong>
+                </div>
+              </div>
+              <div id="pwa-lot-list"></div>
+            </div>
+
+            <!-- 5. Point History Timeline (Shown on History Tab) -->
+            <div class="section-card" id="sec-tx-history" style="display:none">
+              <div class="section-card-head">
+                <span>ポイント獲得・利用履歴</span>
+                <span style="font-size:11px;font-weight:500;color:#516d64">タップでロット内訳</span>
+              </div>
+              <div class="filter-pills" role="group" aria-label="ポイント履歴フィルタ">
+                <button type="button" class="filter-pill" data-tx-filter="ALL" aria-pressed="true">すべて</button>
+                <button type="button" class="filter-pill" data-tx-filter="EARN" aria-pressed="false">獲得 (+)</button>
+                <button type="button" class="filter-pill" data-tx-filter="REDEEM" aria-pressed="false">利用 (−)</button>
+                <button type="button" class="filter-pill" data-tx-filter="RETURN" aria-pressed="false">返品・失効</button>
+              </div>
+              <div id="pwa-tx-drawers"></div>
+            </div>
+          </div>
+
+          <!-- Smartphone Bottom Tab Bar (Monochrome SF-Symbols-inspired vector icons) -->
+          <nav class="phone-bottom-nav" id="phone-bottom-nav" aria-label="会員アプリ下部メニュー">
+            <button type="button" class="phone-tab-btn" data-app-tab="HOME" aria-selected="true">
+              <span class="phone-tab-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM18 17h3v3h-3zM18 13h3"/></svg>
+              </span>
+              <span>会員証</span>
+            </button>
+            <button type="button" class="phone-tab-btn" data-app-tab="COUPON" aria-selected="false">
+              <span class="phone-tab-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2.5a2 2 0 0 0 0 3V16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2.5a2 2 0 0 0 0-3Z"/><path d="M10 6v12" stroke-dasharray="2 2"/></svg>
+              </span>
+              <span>クーポン</span>
+            </button>
+            <button type="button" class="phone-tab-btn" data-app-tab="LOTS" aria-selected="false">
+              <span class="phone-tab-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              </span>
+              <span>有効期限</span>
+            </button>
+            <button type="button" class="phone-tab-btn" data-app-tab="HISTORY" aria-selected="false">
+              <span class="phone-tab-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 0 1 1 1v15l-3-2-3 2-3-2-3 2-3-2V5a1 1 0 0 1 1-1Z"/><path d="M8 9h8M8 13h5"/></svg>
+              </span>
+              <span>履歴</span>
+            </button>
+            <button type="button" class="phone-tab-btn" data-app-tab="RANK" aria-selected="false">
+              <span class="phone-tab-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="m3 18 2-11 5 4 2-6 2 6 5-4 2 11Z"/><path d="M4 21h16"/></svg>
+              </span>
+              <span>ランク</span>
+            </button>
+          </nav>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           Right Column: Clean POS / EC / Clock Simulator Console
+           =================================================================== -->
+      <section class="sim-column" aria-label="POS・EC取引および基準時計シミュレータ">
+        <div class="card">
+          <div class="card-header">
+            <h2>POS / EC / 基準時計 シミュレータ</h2>
+            <span class="badge" id="hdr-routing-status">OpenAPI /v1/* 直結</span>
+          </div>
+
+          <!-- Tenant & Tier Context Switchers -->
+          <div class="context-controls">
+            <div class="control-field">
+              <label for="sel-tenant">対象テナント（Stamp / RLS 切替）</label>
+              <select id="sel-tenant" name="tenant_id" autocomplete="off"></select>
+            </div>
+            <div class="control-field">
+              <label for="sel-tier">会員ランク・プレビュー</label>
+              <select id="sel-tier" name="member_tier" autocomplete="off">
+                <option value="PLATINUM">PLATINUM (還元率 3.0%)</option>
+                <option value="GOLD" selected>GOLD (還元率 2.0%)</option>
+                <option value="SILVER">SILVER (還元率 1.5%)</option>
+                <option value="REGULAR">REGULAR (還元率 1.0%)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Guided Scenario Player -->
+          <div class="scenario-box">
+            <div class="scenario-title">▶ ガイド付きシナリオ再生（設計書 第4章ステップ ＋ Clawback実演）</div>
+            <div class="row">
+              <button type="button" class="btn" id="btn-sim-next">第4章の次のステップを実行 ▶</button>
+              <button type="button" class="btn amber" id="btn-sim-clawback">使い切り後の返品 (Clawback)</button>
+              <button type="button" class="btn sec" id="btn-sim-reset">初期状態にリセット</button>
+            </div>
+            <div id="sim-step-guide" style="font-size:12px;color:#174a42;margin-top:8px">
+              現在：ステップ3完了（7/01 LOT-A +120pt、7/10 LOT-B +80pt、7/20 FEFO利用 −150pt → 残高50pt）。
+            </div>
+          </div>
+
+          <!-- Individual API Commands (Clean 3×2 Grid) -->
+          <div style="font-size:12px;font-weight:700;color:#2c4c43">個別 POS / EC / 基準時計コマンド</div>
+          <div class="cmd-grid">
+            <button type="button" class="btn sec" id="btn-cmd-earn">+ 購買付与 (+73 pt)</button>
+            <button type="button" class="btn sec" id="btn-cmd-redeem">− ポイント利用 (−40 pt)</button>
+            <button type="button" class="btn sec" id="btn-cmd-refund50">↩ 7/25 部分返還 (+50 pt)</button>
+            <button type="button" class="btn sec" id="btn-cmd-aug1">🕒 8/01 00:00 失効バッチ</button>
+            <button type="button" class="btn sec" id="btn-cmd-refund40">↩ 8/03 期限後返還 (+40/−40)</button>
+            <button type="button" class="btn sec" id="btn-cmd-idempotent">🔁 同一冪等キー再送</button>
+          </div>
+
+          <!-- API Log & Wallet State Meta -->
+          <div class="api-log-box" id="sim-api-response">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#48665c;margin-bottom:3px">
+              <strong>直近API応答 (<code>LedgerCommandResponse</code>)</strong>
+              <span class="mono" id="pwa-sub-meta">wallet_seq: #3 ／ 要審査: 0 pt</span>
+            </div>
+            <div class="mono" id="sim-api-text" style="font-size:11px;color:#103c3d">Ready</div>
+          </div>
+
+          <!-- Lean 4 Invariants Status Grid (Cleanly embedded, never overlapping) -->
+          <div class="invariants-grid" aria-live="polite">
+            <div class="inv-pill" id="inv-1">✔ ① ロット保存則: ∑lot = 50 pt (非負成立)</div>
+            <div class="inv-pill" id="inv-2">✔ ② FEFO/未失効全順序: 成立</div>
+            <div class="inv-pill" id="inv-3">✔ ③ 返還上限＆期限後中立: 成立</div>
+            <div class="inv-pill" id="inv-4">✔ ④ Clawback恒等式: 成立 (未回収: 0 pt)</div>
+            <div class="inv-pill" id="inv-5" style="grid-column: span 2">✔ ⑤ 冪等キー再送保護: 有効</div>
+          </div>
+        </div>
+
+        <!-- Collapsible UI Pattern Reference (Hidden by default to prevent visual clutter) -->
+        <details class="ref-accordion">
+          <summary>
+            <span>📐 国内主要ポイントアプリ UI設計パターンの比較・反映一覧を表示</span>
+            <span class="badge">UI Reference</span>
+          </summary>
+          <table class="ref-table">
+            <thead>
+              <tr>
+                <th>UI要素</th>
+                <th>参照パターン（Vポイント・楽天PointClub・dポイント・MYP-007）</th>
+                <th>本アプリでの実装</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>① デジタル会員証</strong></td>
+                <td>白背景カセット中央に2次元QRコードと1次元バーコードを配置し、レジ提示用の輝度最大化モードを備える</td>
+                <td>ISO/IEC 18004 2次元QRコードSVG＋Code-128バーコードSVG＋「☀ 明るく拡大」シート</td>
+              </tr>
+              <tr>
+                <td><strong>② 使えるポイント＆最短失効</strong></td>
+                <td>「使えるポイント」を大きく表示し、「1pt＝1円相当」・通常/期間限定内訳・最短失効日を直下に明示</td>
+                <td>ランク連動ヘッダー内に「使えるポイント」「1pt = 1円相当」「通常 / 期間限定」＋最短失効ピルを配置</td>
+              </tr>
+              <tr>
+                <td><strong>③ 下部5タブ切替（Progressive Disclosure）</strong></td>
+                <td>1画面に全機能を詰め込まず、下部タブバー（会員証・クーポン・有効期限・履歴・ランク）で画面を切り替える</td>
+                <td>固定スマホビューポート（768px高）内で下部5タブにより各セクションを切替表示</td>
+              </tr>
+            </tbody>
+          </table>
+        </details>
+      </section>
+    </div>
+  </main>
+
+  <!-- High-Brightness Full-Screen QR Modal for POS Scanners -->
+  <div class="qr-zoom-modal" id="qr-zoom-modal" role="dialog" aria-modal="true" aria-labelledby="qr-zoom-title" aria-hidden="true">
+    <div class="qr-zoom-sheet">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong id="qr-zoom-title" style="font-size:14px;color:#103c3d">☀ レジ提示用・高輝度モード</strong>
+        <button type="button" class="btn sec" id="btn-close-qr-zoom" style="padding:4px 10px;font-size:12px">閉じる ✕</button>
+      </div>
+      <div class="qr-zoom-svg-box" id="qr-zoom-svg-box" role="img" aria-label="拡大2次元QRコード"></div>
+      <div class="barcode-svg-wrap" id="barcode-zoom-svg-box" style="max-width:260px;margin:8px auto"></div>
+      <div class="mono" style="font-size:13px;font-weight:700;letter-spacing:0.14em;color:#103c3d;margin-bottom:6px" id="zoom-member-digits">8800 4853 0922</div>
+      <div style="font-size:11px;color:#48665c">
+        60秒ローテーション HMAC-SHA256 ワンタイム会員証
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/member-app/app.js"></script>
+</body>
+</html>

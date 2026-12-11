@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "isolationMode": {
+      "value": "DeploymentStamp"
+    },
+    "tenantId": {
+      "value": "tenant-retail-a"
+    },
+    "tenantName": {
+      "value": "A社リテール・マート"
+    },
+    "industry": {
+      "value": "Retail"
+    },
+    "region": {
+      "value": "japaneast"
+    },
+    "readerReplicas": {
+      "value": 3
+    },
+    "writerVCores": {
+      "value": 16
+    },
+    "enableFabricMirroring": {
+      "value": true
+    }
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://loyalty.horizondb.local/contracts/domain-schema.json",
+  "title": "HorizonDB Multi-Tenant Loyalty Domain Schema v1.2",
+  "description": "Frozen Wave 0 domain contract shared across Lean 4 (SA-1), HorizonDB DDL (SA-2), Rust Core/API/Worker (SA-3), 3-Tier Web UI (SA-4), Bicep/Fabric/AI (SA-5), and Oracle Migration/QA (SA-6).",
+  "$defs": {
+    "IsolationMode": {
+      "type": "string",
+      "enum": ["DeploymentStamp", "SharedRls"],
+      "default": "DeploymentStamp",
+      "description": "Multi-tenant isolation architecture. DeploymentStamp is the default (dedicated HorizonDB cluster + Key Vault + VNet + Fabric Workspace per tenant). SharedRls is selectable for small/trial tenants (shared cluster + FORCE ROW LEVEL SECURITY + TenantTx)."
+    },
+    "TenantRegistryEntry": {
+      "type": "object",
+      "required": ["tenant_id", "tenant_name", "industry", "isolation_mode", "status", "created_at"],
+      "properties": {
+        "tenant_id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "tenant_name": { "type": "string" },
+        "industry": { "type": "string", "enum": ["Retail", "Card", "Telecom", "Dining", "Entertainment"] },
+        "isolation_mode": { "$ref": "#/$defs/IsolationMode" },
+        "stamp_id": { "type": ["string", "null"] },
+        "writer_endpoint": { "type": "string" },
+        "reader_endpoint": { "type": "string" },
+        "key_vault_uri": { "type": "string" },
+        "managed_identity_client_id": { "type": "string" },
+        "onelake_mirror_status": { "type": "string", "enum": ["Active", "Provisioning", "Paused"] },
+        "status": { "type": "string", "enum": ["Active", "Provisioning", "Suspended"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Wallet": {
+      "type": "object",
+      "required": [
+        "tenant_id",
+        "wallet_id",
+        "program_id",
+        "member_pseudo_id",
+        "tier_code",
+        "available_balance",
+        "pending_balance",
+        "review_debt_total",
+        "wallet_seq",
+        "outbox_watermark_seq"
+      ],
+      "properties": {
+        "tenant_id": { "type": "string" },
+        "wallet_id": { "type": "string" },
+        "program_id": { "type": "string" },
+        "member_pseudo_id": { "type": "string", "description": "Pseudonymous member key. Never stores raw PII." },
+        "tier_code": { "type": "string", "enum": ["REGULAR", "SILVER", "GOLD", "PLATINUM"] },
+        "available_balance": { "type": "integer", "minimum": 0 },
+        "pending_balance": { "type": "integer", "minimum": 0 },
+        "review_debt_total": { "type": "integer", "minimum": 0 },
+        "wallet_seq": { "type": "integer", "minimum": 0 },
+        "outbox_watermark_seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Outbox events with wallet_seq <= outbox_watermark_seq are suppressed from external delivery (used during Oracle 19c historical ledger migration)."
+        }
+      }
+    },
+    "PointLot": {
+      "type": "object",
+      "required": [
+        "tenant_id",
+        "lot_id",
+        "wallet_id",
+        "source_tx_id",
+        "earned_at",
+        "expires_at",
+        "initial_points",
+        "remaining_points",
+        "expired_points"
+      ],
+      "properties": {
+        "tenant_id": { "type": "string" },
+        "lot_id": { "type": "string" },
+        "wallet_id": { "type": "string" },
+        "source_tx_id": { "type": "string" },
+        "earned_at": { "type": "integer", "description": "Epoch seconds or logical timestamp." },
+        "expires_at": { "type": "integer", "description": "Expiration boundary timestamp (expired when tx_time >= expires_at)." },
+        "initial_points": { "type": "integer", "minimum": 1 },
+        "remaining_points": { "type": "integer", "minimum": 0 },
+        "expired_points": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "LotDeltaReason": {
+      "type": "string",
+      "enum": [
+        "EARN",
+        "REDEEM_FEFO",
+        "RETURN_RESTORE",
+        "IMMEDIATE_EXPIRE",
+        "EXPIRE_SWEEP",
+        "CLAWBACK_UNUSED",
+        "CLAWBACK_EXPIRED_OFFSET",
+        "ADMIN_ADJUST"
+      ]
+    },
+    "ReviewCase": {
+      "type": "object",
+      "required": [
+        "tenant_id",
+        "case_id",
+        "wallet_id",
+        "source_tx_id",
+        "shortfall_points",
+        "status",
+        "created_at"
+      ],
+      "properties": {
+        "tenant_id": { "type": "string" },
+        "case_id": { "type": "string" },
+        "wallet_id": { "type": "string" },
+        "source_tx_id": { "type": "string" },
+        "shortfall_points": { "type": "integer", "minimum": 1 },
+        "status": { "type": "string", "enum": ["OPEN", "WAIVED", "DEBT_RECORDED", "RECOVERED"] },
+        "resolution_note": { "type": ["string", "null"] },
+        "resolved_by": { "type": ["string", "null"] },
+        "ai_risk_summary": { "type": ["string", "null"] }
+      }
+    },
+    "LegacyOracleRuleFixture": {
+      "type": "object",
+      "description": "Extracted business rules from legacy Oracle 19c PL/SQL packages for migration verification.",
+      "required": ["rule_id", "program_id", "rounding_mode", "expiration_policy", "budget_shard_count"],
+      "properties": {
+        "rule_id": { "type": "string" },
+        "program_id": { "type": "string" },
+        "base_earn_rate_bps": { "type": "integer", "default": 100 },
+        "rounding_mode": { "type": "string", "enum": ["FLOOR", "HALF_UP", "CEIL"], "default": "FLOOR" },
+        "expiration_policy": { "type": "string", "enum": ["END_OF_MONTH_PLUS_12M", "EXACT_DAYS_365", "CAMPAIGN_FIXED_DATE"] },
+        "sync_expire_chunk_limit": { "type": "integer", "const": 50 },
+        "budget_shard_count": { "type": "integer", "const": 128 }
+      }
+    }
+  }
+}

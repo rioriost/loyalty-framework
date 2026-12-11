@@ -1,0 +1,19 @@
+{
+  "name": "HorizonDB Multi-Tenant Loyalty Member Wallet PWA",
+  "short_name": "LoyaltyWallet",
+  "description": "Mobile-first Member Point Wallet with FEFO expiration buckets, 60s one-time HMAC QR token, and expandable per-lot ledger breakdown.",
+  "start_url": "/member-app/",
+  "scope": "/member-app/",
+  "display": "standalone",
+  "background_color": "#f3f6f3",
+  "theme_color": "#103c3d",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='24' fill='%23103c3d'/%3E%3Ctext x='64' y='80' font-size='56' text-anchor='middle' fill='%23e5ac5e' font-family='monospace'%3EPT%3C/text%3E%3C/svg%3E",
+      "sizes": "128x128",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

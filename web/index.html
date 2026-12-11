@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HorizonDB Multi-Tenant Loyalty SaaS — 3層Webポータル統合シェル</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f3f6f3;
+      color: #152e2d;
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+    }
+    code, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; }
+    .topbar {
+      background: #103c3d;
+      color: #f6f5e9;
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 4px solid #e5ac5e;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 18px; margin: 0; }
+    .tag {
+      background: #1d5a55;
+      color: #b5decf;
+      padding: 3px 9px;
+      border-radius: 4px;
+      font: 700 11px ui-monospace, monospace;
+    }
+    .navlinks { display: flex; gap: 10px; flex-wrap: wrap; }
+    .navlinks a {
+      background: #194f4c;
+      color: #f6f5e9;
+      text-decoration: none;
+      padding: 8px 14px;
+      border-radius: 5px;
+      border: 1px solid #38756e;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .navlinks a:hover { background: #e5ac5e; color: #103c3d; border-color: #e5ac5e; }
+    .wrap { max-width: 1280px; margin: 24px auto; padding: 0 20px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .card {
+      background: #fff;
+      border: 1px solid #cbd8ce;
+      border-radius: 8px;
+      padding: 20px;
+      box-shadow: 0 2px 8px rgba(16, 60, 61, 0.05);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 18px; color: #123e3d; }
+    .card p { margin: 0 0 14px; color: #36564d; }
+    .card ul { margin: 0 0 18px; padding-left: 18px; color: #24473e; font-size: 13px; }
+    .btn {
+      display: inline-block;
+      text-align: center;
+      background: #195244;
+      color: #fff;
+      text-decoration: none;
+      padding: 10px 16px;
+      border-radius: 5px;
+      font-weight: 700;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font: 700 11px ui-monospace, monospace;
+      background: #154e47;
+      color: #fff;
+      margin-bottom: 8px;
+    }
+    @media (max-width: 900px) { .grid3 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="tag">AZURE HORIZONDB + LEAN 4 + BFF</span>
+      <h1>マルチテナント・ロイヤルティ基盤 — 3層SaaS Webポータル</h1>
+    </div>
+    <nav class="navlinks" aria-label="3層ポータルナビゲーション">
+      <a href="/control-plane/">① SaaS事業者ポータル (/control-plane/)</a>
+      <a href="/tenant-admin/">② テナント運営・CSポータル (/tenant-admin/)</a>
+      <a href="/member-app/">③ 会員向けポイントウォレットPWA (/member-app/)</a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <div class="grid3">
+      <section class="card">
+        <div>
+          <span class="badge">TIER 1 · CONTROL PLANE</span>
+          <h2>① SaaS事業者ポータル</h2>
+          <p><code>/control-plane/</code> — テナント登録・ハイブリッド分離方式管理</p>
+          <ul>
+            <li>デフォルト：<strong>Deployment Stamps</strong>（専用HorizonDBクラスタ + 専用Key Vault + 専用VNet）</li>
+            <li>選択可能：<strong>SharedRls</strong>（共有クラスタ + <code>FORCE ROW LEVEL SECURITY</code> + <code>TenantTx</code>）</li>
+            <li>Bicepデプロイ出力JSON &amp; RLSポリシープレビュー、ワンクリック分離検証プローブ</li>
+          </ul>
+        </div>
+        <a class="btn" href="/control-plane/">① SaaS事業者ポータルを開く →</a>
+      </section>
+
+      <section class="card">
+        <div>
+          <span class="badge">TIER 2 · TENANT ADMIN &amp; CS</span>
+          <h2>② テナント運営・CSポータル</h2>
+          <p><code>/tenant-admin/</code> — 会員台帳・PII保護・AI支援・審査決裁</p>
+          <ul>
+            <li><code>CS_OPERATOR</code>（PostgreSQL Anonymizer動的マスキング）と <code>PRIV_AUDIT</code>（Key Vault AEAD復号＋Confidential Ledger監査記録）の切替</li>
+            <li>FEFOロット残高・<code>wallet_seq</code> 不変台帳明細インスペクタ</li>
+            <li><code>pg_diskann</code> 規約引用AI回答ドラフト、Clawback未回収 <code>review_case</code> 決裁（<code>WAIVED</code>/<code>DEBT_RECORDED</code>/<code>RECOVERED</code>）、128シャードFabric試算</li>
+          </ul>
+        </div>
+        <a class="btn" href="/tenant-admin/">② テナント運営ポータルを開く →</a>
+      </section>
+
+      <section class="card">
+        <div>
+          <span class="badge">TIER 3 · MEMBER MOBILE PWA</span>
+          <h2>③ 会員ポイントウォレットアプリ</h2>
+          <p><code>/member-app/</code> — モバイルファーストPWA＆取引・時計シミュレータ</p>
+          <ul>
+            <li>利用可能残高・会員ランクバッジ（<code>PLATINUM</code>/<code>GOLD</code>/<code>SILVER</code>/<code>REGULAR</code>）</li>
+            <li>3色有効期限バケットバー（≤30日、31〜90日、&gt;90日）と60秒ワンタイムHMAC QRコード</li>
+            <li>ロット別FEFO充当／LIFO返還・即時失効ドロワー明細、POS/EC/基準時計シミュレータ</li>
+          </ul>
+        </div>
+        <a class="btn" href="/member-app/">③ 会員向けWebアプリを開く →</a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
