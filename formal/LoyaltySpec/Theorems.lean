@@ -353,52 +353,55 @@ theorem findIdempotencyRecord_cons_self (r : IdempotencyRecord) (rs : List Idemp
     findIdempotencyRecord r.idempotency_key (r :: rs) = some r := by
   simp [findIdempotencyRecord]
 
-/-- Every execution of `stepFresh s cmd` records `cmd.idempotencyKey` at the head of
-    `idempotency_records`, so looking up `cmd.idempotencyKey` immediately succeeds. -/
+/-- Every execution of `stepFresh s cmd` records `cmd.idempotencyKey` with `cmd.payloadSig`
+    at the head of `idempotency_records`, so looking up `cmd.idempotencyKey` immediately succeeds. -/
 theorem stepFresh_records_key (s : WalletState) (cmd : Command) :
     ∃ recEntry,
       findIdempotencyRecord cmd.idempotencyKey (stepFresh s cmd).1.idempotency_records =
-        some recEntry := by
+        some recEntry ∧
+      recEntry.payload_sig = cmd.payloadSig := by
   cases cmd <;> simp only [stepFresh, Command.idempotencyKey]
   · -- Earn
     split
-    · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+    · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
     · split
-      · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
-      · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+      · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+      · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
   · -- Redeem
     split
-    · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+    · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
     · split
-      · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
-      · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+      · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+      · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
   · -- PartialReturn
     split
-    · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+    · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
     · cases findRedeemRecord _ s.redeem_records with
-      | none => exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+      | none => exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
       | some origRec =>
         dsimp only
         split
-        · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
-        · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+        · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+        · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
   · -- Clawback
     split
-    · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+    · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
     · cases findClawbackLot _ _ s.lots with
-      | none => exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+      | none => exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
       | some targetLot =>
         dsimp only
         split
-        · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
-        · exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+        · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+        · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
   · -- ExpireSweep
-    exact ⟨_, findIdempotencyRecord_cons_self _ _⟩
+    exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
 
-/-- Direct replay lemma: if `cmd.idempotencyKey` is already recorded in `s.idempotency_records`,
-    `step s cmd` returns `s' = s`, `idempotent_replay = true`, and `deltas = []`. -/
+/-- Direct replay lemma: if `cmd.idempotencyKey` is already recorded in `s.idempotency_records`
+    with matching `payload_sig`, `step s cmd` returns `s' = s`, `idempotent_replay = true`,
+    and `deltas = []`. -/
 theorem step_recorded_idempotent (s : WalletState) (cmd : Command) (prev : IdempotencyRecord)
-    (hRec : findIdempotencyRecord cmd.idempotencyKey s.idempotency_records = some prev) :
+    (hRec : findIdempotencyRecord cmd.idempotencyKey s.idempotency_records = some prev)
+    (hSig : prev.payload_sig = cmd.payloadSig) :
     let (s', res) := step s cmd
     s' = s ∧
     res.idempotent_replay = true ∧
@@ -407,33 +410,46 @@ theorem step_recorded_idempotent (s : WalletState) (cmd : Command) (prev : Idemp
     res.error_code = prev.error_code := by
   unfold step
   rw [hRec]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  dsimp only
+  rw [hSig]
+  simp
+
+/-- Conflict rejection lemma: if `cmd.idempotencyKey` is already recorded in `s.idempotency_records`
+    regardless of payload match, `step s cmd` preserves wallet state (`s' = s`) and emits `deltas = []`. -/
+theorem step_recorded_preserves_state (s : WalletState) (cmd : Command) (prev : IdempotencyRecord)
+    (hRec : findIdempotencyRecord cmd.idempotencyKey s.idempotency_records = some prev) :
+    (step s cmd).1 = s ∧ (step s cmd).2.deltas = [] := by
+  unfold step
+  rw [hRec]
+  dsimp only
+  split <;> exact ⟨rfl, rfl⟩
 
 /-- Theorem ⑤ (`idempotency`):
-    Executing `step` again with an already-recorded `idempotency_key` (including immediately
-    re-running any command `cmd` after `let (s', _) := step s cmd`) preserves wallet state
-    (`s'' = s'`) and marks `idempotent_replay = true` with `deltas = []`. -/
+    Executing `step` with an already-recorded `idempotency_key` preserves wallet state (`s' = s`)
+    with `deltas = []`; when `payload_sig` matches `cmd.payloadSig` (including immediately
+    re-running any fresh command `cmd`), `idempotent_replay = true`. -/
 theorem idempotency (s : WalletState) (cmd : Command) :
     (∀ prev, findIdempotencyRecord cmd.idempotencyKey s.idempotency_records = some prev →
-      (step s cmd).1 = s ∧ (step s cmd).2.idempotent_replay = true ∧ (step s cmd).2.deltas = []) ∧
-    (let (s', _) := step s cmd
-     let (s'', res2) := step s' cmd
-     s'' = s' ∧ res2.idempotent_replay = true ∧ res2.deltas = []) := by
+      (step s cmd).1 = s ∧ (step s cmd).2.deltas = [] ∧
+      (prev.payload_sig = cmd.payloadSig → (step s cmd).2.idempotent_replay = true)) ∧
+    (findIdempotencyRecord cmd.idempotencyKey s.idempotency_records = none →
+      let (s', _) := step s cmd
+      let (s'', res2) := step s' cmd
+      s'' = s' ∧ res2.idempotent_replay = true ∧ res2.deltas = []) := by
   constructor
   · intro prev hRec
-    have h := step_recorded_idempotent s cmd prev hRec
-    exact ⟨h.1, h.2.1, h.2.2.1⟩
-  · dsimp only
+    have hPres := step_recorded_preserves_state s cmd prev hRec
+    refine ⟨hPres.1, hPres.2, fun hSig => ?_⟩
+    exact (step_recorded_idempotent s cmd prev hRec hSig).2.1
+  · intro hNone
+    dsimp only
     unfold step
-    cases hFind : findIdempotencyRecord cmd.idempotencyKey s.idempotency_records with
-    | some prev =>
-      dsimp only
-      rw [hFind]
-      exact ⟨rfl, rfl, rfl⟩
-    | none =>
-      dsimp only
-      rcases stepFresh_records_key s cmd with ⟨recEntry, hRec⟩
-      rw [hRec]
-      exact ⟨rfl, rfl, rfl⟩
+    rw [hNone]
+    dsimp only
+    rcases stepFresh_records_key s cmd with ⟨recEntry, hRec, hSig⟩
+    rw [hRec]
+    dsimp only
+    rw [hSig]
+    simp
 
 end LoyaltySpec

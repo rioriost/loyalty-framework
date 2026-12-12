@@ -538,12 +538,37 @@ export class LoyaltyContractEngine {
     };
   }
 
-  checkIdempotency(tenantId, idempotencyKey, walletId) {
+  computePayloadFingerprint(op, walletId, payload = {}) {
+    const canonical = JSON.stringify({
+      op: String(op || ''),
+      wallet_id: String(walletId || ''),
+      points: payload.points !== undefined ? Number(payload.points) : null,
+      delta_points: payload.delta_points !== undefined ? Number(payload.delta_points) : null,
+      ref_tx_id: payload.ref_tx_id || null,
+      target_lot_id: payload.target_lot_id || null
+    });
+    return crypto.createHash('sha256').update(canonical).digest('hex');
+  }
+
+  checkIdempotency(tenantId, idempotencyKey, walletId, payloadFingerprint = null) {
     if (!idempotencyKey) return null;
     const dp = this.getTenantDataPlane(tenantId);
     const existing = dp.idempotencyStore.get(idempotencyKey);
     if (!existing) return null;
     const wState = this.getOrCreateWallet(tenantId, existing.wallet_id || walletId);
+    if (
+      payloadFingerprint &&
+      existing.payload_fingerprint &&
+      existing.payload_fingerprint !== payloadFingerprint
+    ) {
+      const body = this.buildCommandResponse(wState, {
+        status: 'ERROR',
+        error_code: 'IDEMPOTENCY_CONFLICT',
+        idempotent_replay: false,
+        deltas: []
+      });
+      return { httpStatus: 409, body };
+    }
     wState.idempotentReplaysVerified += 1;
     const body = this.buildCommandResponse(wState, {
       status: existing.status,
@@ -554,7 +579,7 @@ export class LoyaltyContractEngine {
     return { httpStatus: existing.httpStatus, body };
   }
 
-  saveIdempotency(tenantId, idempotencyKey, walletId, txId, httpStatus, status, error_code) {
+  saveIdempotency(tenantId, idempotencyKey, walletId, txId, httpStatus, status, error_code, payloadFingerprint = null) {
     if (!idempotencyKey) return;
     const dp = this.getTenantDataPlane(tenantId);
     dp.idempotencyStore.set(idempotencyKey, {
@@ -565,6 +590,7 @@ export class LoyaltyContractEngine {
       httpStatus,
       status,
       error_code,
+      payload_fingerprint: payloadFingerprint,
       created_at: new Date().toISOString()
     });
   }
@@ -572,7 +598,8 @@ export class LoyaltyContractEngine {
   earn(tenantId, payload) {
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
-    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id);
+    const fingerprint = this.computePayloadFingerprint('EARN', wallet_id, payload);
+    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id, fingerprint);
     if (replay) return replay;
 
     const dp = this.getTenantDataPlane(tenantId);
@@ -639,7 +666,7 @@ export class LoyaltyContractEngine {
     wState.transactions.push(txRecord);
     dp.txStore.set(tx_id, txRecord);
 
-    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null);
+    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null, fingerprint);
     const body = this.buildCommandResponse(wState, {
       status: 'OK',
       error_code: null,
@@ -653,7 +680,8 @@ export class LoyaltyContractEngine {
   redeem(tenantId, payload) {
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
-    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id);
+    const fingerprint = this.computePayloadFingerprint('REDEEM', wallet_id, payload);
+    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id, fingerprint);
     if (replay) return replay;
 
     const dp = this.getTenantDataPlane(tenantId);
@@ -678,7 +706,7 @@ export class LoyaltyContractEngine {
 
     const unexpiredSum = unexpiredLots.reduce((acc, l) => acc + l.remaining_points, 0);
     if (points > unexpiredSum) {
-      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'INSUFFICIENT_BALANCE');
+      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'INSUFFICIENT_BALANCE', fingerprint);
       const body = this.buildCommandResponse(wState, {
         status: 'ERROR',
         error_code: 'INSUFFICIENT_BALANCE',
@@ -738,7 +766,7 @@ export class LoyaltyContractEngine {
     wState.transactions.push(txRecord);
     dp.txStore.set(tx_id, txRecord);
 
-    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null);
+    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null, fingerprint);
     const body = this.buildCommandResponse(wState, {
       status: 'OK',
       error_code: null,
@@ -752,17 +780,18 @@ export class LoyaltyContractEngine {
   processReturn(tenantId, payload) {
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
-    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id);
+    const mode = payload.mode || 'PARTIAL_RETURN';
+    const fingerprint = this.computePayloadFingerprint(mode, wallet_id, payload);
+    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id, fingerprint);
     if (replay) return replay;
 
-    const mode = payload.mode || 'PARTIAL_RETURN';
     if (mode === 'CLAWBACK') {
-      return this.processClawback(tenantId, payload);
+      return this.processClawback(tenantId, payload, fingerprint);
     }
-    return this.processPartialReturn(tenantId, payload);
+    return this.processPartialReturn(tenantId, payload, fingerprint);
   }
 
-  processPartialReturn(tenantId, payload) {
+  processPartialReturn(tenantId, payload, fingerprint = null) {
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
     const dp = this.getTenantDataPlane(tenantId);
@@ -776,7 +805,7 @@ export class LoyaltyContractEngine {
       wState.transactions.find((t) => t.tx_id === ref_tx_id && t.tx_kind === 'REDEEM');
 
     if (!origRedeem || !origRedeem.allocations) {
-      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'REF_TX_NOT_FOUND');
+      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'REF_TX_NOT_FOUND', fingerprint);
       return {
         httpStatus: 409,
         body: this.buildCommandResponse(wState, {
@@ -789,7 +818,7 @@ export class LoyaltyContractEngine {
 
     const totalReturnable = origRedeem.allocations.reduce((s, a) => s + a.returnable_remaining, 0);
     if (!Number.isInteger(points) || points <= 0 || points > totalReturnable) {
-      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'REFUND_EXCEEDS_SPENT');
+      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'REFUND_EXCEEDS_SPENT', fingerprint);
       return {
         httpStatus: 409,
         body: this.buildCommandResponse(wState, {
@@ -881,7 +910,7 @@ export class LoyaltyContractEngine {
     wState.transactions.push(txRecord);
     dp.txStore.set(tx_id, txRecord);
 
-    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null);
+    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null, fingerprint);
     const body = this.buildCommandResponse(wState, {
       status: 'OK',
       error_code: null,
@@ -892,7 +921,7 @@ export class LoyaltyContractEngine {
     return { httpStatus: 200, body };
   }
 
-  processClawback(tenantId, payload) {
+  processClawback(tenantId, payload, fingerprint = null) {
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
     const dp = this.getTenantDataPlane(tenantId);
@@ -911,7 +940,7 @@ export class LoyaltyContractEngine {
 
     if (!targetLotId || !wState.lots.has(targetLotId)) {
       const errCode = !targetLotId ? 'REF_TX_NOT_FOUND' : 'LOT_NOT_FOUND';
-      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', errCode);
+      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', errCode, fingerprint);
       return {
         httpStatus: 409,
         body: this.buildCommandResponse(wState, {
@@ -924,7 +953,7 @@ export class LoyaltyContractEngine {
     const lot = wState.lots.get(targetLotId);
 
     if (!Number.isInteger(points) || points <= 0 || points > (lot.initial_points - lot.clawed_back_points)) {
-      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'CLAWBACK_EXCEEDS_EARNED');
+      this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 409, 'ERROR', 'CLAWBACK_EXCEEDS_EARNED', fingerprint);
       return {
         httpStatus: 409,
         body: this.buildCommandResponse(wState, {
@@ -1020,7 +1049,7 @@ export class LoyaltyContractEngine {
     wState.transactions.push(txRecord);
     dp.txStore.set(tx_id, txRecord);
 
-    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null);
+    this.saveIdempotency(tenantId, idempotency_key, wallet_id, tx_id, 200, 'OK', null, fingerprint);
     const body = this.buildCommandResponse(wState, {
       status: 'OK',
       error_code: null,
@@ -1052,7 +1081,8 @@ export class LoyaltyContractEngine {
 
     const wallet_id = payload.wallet_id || 'w-demo-01';
     const idempotency_key = payload.idempotency_key;
-    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id);
+    const fingerprint = this.computePayloadFingerprint('ADJUST', wallet_id, payload);
+    const replay = this.checkIdempotency(tenantId, idempotency_key, wallet_id, fingerprint);
     if (replay) return replay;
 
     const dp = this.getTenantDataPlane(tenantId);

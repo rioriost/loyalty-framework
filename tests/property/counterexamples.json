@@ -1,0 +1,3418 @@
+{
+  "suite": "loyalty-framework-property-and-mutation-counterexamples",
+  "total_mutants": 13,
+  "killed_mutants": 13,
+  "mutation_score_percent": 100.0,
+  "counterexamples": [
+    {
+      "mutant_id": "M01_FEFO_WRONG_TIEBREAK_ORDER",
+      "target_module": "loyalty-core::fefo_order",
+      "description": "Breaks FEFO tie-break by reversing ASCII lot_id order when expires_at and earned_at are equal",
+      "status": "KILLED",
+      "wallet_id": "w-prop-fefo-lifo",
+      "detected_at_step": 4,
+      "expected_step_output": {
+        "wallet_seq": 4,
+        "step": 4,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 200,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 50,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k4",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "REDEEM_FEFO",
+            "lot_id": "L01",
+            "delta": -200
+          },
+          {
+            "reason": "REDEEM_FEFO",
+            "lot_id": "L02",
+            "delta": -150
+          }
+        ],
+        "available_balance": 250
+      },
+      "mutant_step_output": {
+        "wallet_seq": 4,
+        "step": 4,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 200,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 50,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k4",
+        "error_code": null,
+        "deltas": [
+          {
+            "lot_id": "L02",
+            "delta": -200,
+            "reason": "REDEEM_FEFO"
+          },
+          {
+            "lot_id": "L01",
+            "delta": -150,
+            "reason": "REDEEM_FEFO"
+          }
+        ],
+        "available_balance": 250
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90003,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-fefo-lifo",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L02",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 110,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L00",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 120,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 350
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 130,
+            "kind": "PartialReturn",
+            "tx_id": "tx5",
+            "ref_tx_id": "tx4",
+            "points": 100
+          },
+          {
+            "step": 6,
+            "idempotency_key": "k6",
+            "tx_time": 350,
+            "kind": "Earn",
+            "tx_id": "tx6",
+            "lot_id": "L09",
+            "points": 100,
+            "expires_at": 600
+          },
+          {
+            "step": 7,
+            "idempotency_key": "k7",
+            "tx_time": 360,
+            "kind": "PartialReturn",
+            "tx_id": "tx7",
+            "ref_tx_id": "tx4",
+            "points": 150
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M02_EXPIRATION_OFF_BY_ONE_BOUNDARY",
+      "target_module": "loyalty-core::sync_expiration_before_write",
+      "description": "Uses strict `<` instead of `<=` on `expires_at <= tx_time`, allowing expired lot at exact epoch",
+      "status": "KILLED",
+      "wallet_id": "w-prop-exp",
+      "detected_at_step": 3,
+      "expected_step_output": {
+        "wallet_seq": 3,
+        "step": 3,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 300,
+            "expires_at": 200,
+            "expired_points": 200,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 50,
+            "lot_id": "L02",
+            "initial_points": 50,
+            "expires_at": 400,
+            "expired_points": 0,
+            "earned_at": 200
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k3",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L01",
+            "delta": -200
+          },
+          {
+            "reason": "EARN",
+            "lot_id": "L02",
+            "delta": 50
+          }
+        ],
+        "available_balance": 50
+      },
+      "mutant_step_output": {
+        "wallet_seq": 3,
+        "step": 3,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 300,
+            "expires_at": 200,
+            "expired_points": 200,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 50,
+            "lot_id": "L02",
+            "initial_points": 50,
+            "expires_at": 400,
+            "expired_points": 0,
+            "earned_at": 200
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k3",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "EARN",
+            "lot_id": "L02",
+            "delta": 50
+          }
+        ],
+        "available_balance": 250
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90002,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "SharedRls",
+        "wallet_id": "w-prop-exp",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 300,
+            "expires_at": 200
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 199,
+            "kind": "Redeem",
+            "tx_id": "tx2",
+            "points": 100
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 200,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L02",
+            "points": 50,
+            "expires_at": 400
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M03_PARTIAL_RETURN_FIFO_INSTEAD_OF_LIFO",
+      "target_module": "loyalty-core::PartialReturn",
+      "description": "Restores earliest-consumed allocation (FIFO) instead of latest-consumed allocation (LIFO)",
+      "status": "KILLED",
+      "wallet_id": "w-prop-fefo-lifo",
+      "detected_at_step": 5,
+      "expected_step_output": {
+        "wallet_seq": 5,
+        "step": 5,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 200,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 150,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "RETURN_RESTORE",
+            "lot_id": "L02",
+            "delta": 100
+          }
+        ],
+        "available_balance": 350
+      },
+      "mutant_step_output": {
+        "wallet_seq": 5,
+        "step": 5,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 200,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 150,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": null,
+        "deltas": [
+          {
+            "lot_id": "L01",
+            "delta": 100,
+            "reason": "RETURN_RESTORE"
+          }
+        ],
+        "available_balance": 350
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90003,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-fefo-lifo",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L02",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 110,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L00",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 120,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 350
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 130,
+            "kind": "PartialReturn",
+            "tx_id": "tx5",
+            "ref_tx_id": "tx4",
+            "points": 100
+          },
+          {
+            "step": 6,
+            "idempotency_key": "k6",
+            "tx_time": 350,
+            "kind": "Earn",
+            "tx_id": "tx6",
+            "lot_id": "L09",
+            "points": 100,
+            "expires_at": 600
+          },
+          {
+            "step": 7,
+            "idempotency_key": "k7",
+            "tx_time": 360,
+            "kind": "PartialReturn",
+            "tx_id": "tx7",
+            "ref_tx_id": "tx4",
+            "points": 150
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M04_POST_EXPIRY_RETURN_INFLATES_BALANCE",
+      "target_module": "loyalty-core::PartialReturn",
+      "description": "Omits IMMEDIATE_EXPIRE on post-expiration partial return, inflating available_balance",
+      "status": "KILLED",
+      "wallet_id": "w-prop-fefo-lifo",
+      "detected_at_step": 7,
+      "expected_step_output": {
+        "wallet_seq": 7,
+        "step": 7,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 200,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 100,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 200,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 100,
+            "lot_id": "L09",
+            "initial_points": 100,
+            "expires_at": 600,
+            "expired_points": 0,
+            "earned_at": 350
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k7",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "RETURN_RESTORE",
+            "lot_id": "L02",
+            "delta": 50
+          },
+          {
+            "reason": "IMMEDIATE_EXPIRE",
+            "lot_id": "L02",
+            "delta": -50
+          },
+          {
+            "reason": "RETURN_RESTORE",
+            "lot_id": "L01",
+            "delta": 100
+          },
+          {
+            "reason": "IMMEDIATE_EXPIRE",
+            "lot_id": "L01",
+            "delta": -100
+          }
+        ],
+        "available_balance": 100
+      },
+      "mutant_step_output": {
+        "wallet_seq": 7,
+        "step": 7,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L00",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 200,
+            "earned_at": 110
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 100,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L02",
+            "initial_points": 200,
+            "expires_at": 300,
+            "expired_points": 200,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 100,
+            "lot_id": "L09",
+            "initial_points": 100,
+            "expires_at": 600,
+            "expired_points": 0,
+            "earned_at": 350
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k7",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "RETURN_RESTORE",
+            "lot_id": "L02",
+            "delta": 50
+          },
+          {
+            "reason": "IMMEDIATE_EXPIRE",
+            "lot_id": "L02",
+            "delta": -50
+          },
+          {
+            "reason": "RETURN_RESTORE",
+            "lot_id": "L01",
+            "delta": 100
+          },
+          {
+            "reason": "IMMEDIATE_EXPIRE",
+            "lot_id": "L01",
+            "delta": -100
+          }
+        ],
+        "available_balance": 250
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90003,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-fefo-lifo",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L02",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 110,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L00",
+            "points": 200,
+            "expires_at": 300
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 120,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 350
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 130,
+            "kind": "PartialReturn",
+            "tx_id": "tx5",
+            "ref_tx_id": "tx4",
+            "points": 100
+          },
+          {
+            "step": 6,
+            "idempotency_key": "k6",
+            "tx_time": 350,
+            "kind": "Earn",
+            "tx_id": "tx6",
+            "lot_id": "L09",
+            "points": 100,
+            "expires_at": 600
+          },
+          {
+            "step": 7,
+            "idempotency_key": "k7",
+            "tx_time": 360,
+            "kind": "PartialReturn",
+            "tx_id": "tx7",
+            "ref_tx_id": "tx4",
+            "points": 150
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M05_CLAWBACK_DROPS_REVIEW_SHORTFALL",
+      "target_module": "loyalty-core::Clawback",
+      "description": "Drops unrecovered clawback shortfall instead of recording review_debt_total",
+      "status": "KILLED",
+      "wallet_id": "w-prop-clawback",
+      "detected_at_step": 3,
+      "expected_step_output": {
+        "wallet_seq": 3,
+        "step": 3,
+        "status": "OK",
+        "review_debt_total": 200,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k3",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "CLAWBACK_UNUSED",
+            "lot_id": "L01",
+            "delta": -200
+          }
+        ],
+        "available_balance": 0
+      },
+      "mutant_step_output": {
+        "wallet_seq": 3,
+        "step": 3,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k3",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "CLAWBACK_UNUSED",
+            "lot_id": "L01",
+            "delta": -200
+          }
+        ],
+        "available_balance": 0
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90004,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-clawback",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 500,
+            "expires_at": 200
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 120,
+            "kind": "Redeem",
+            "tx_id": "tx2",
+            "points": 300
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 150,
+            "kind": "Clawback",
+            "tx_id": "tx3",
+            "ref_tx_id": "tx1",
+            "target_lot_id": "L01",
+            "points": 400
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 160,
+            "kind": "Clawback",
+            "tx_id": "tx4",
+            "ref_tx_id": "tx1",
+            "target_lot_id": "L01",
+            "points": 200
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M06_CLAWBACK_ALLOWS_EXCESS_OVER_EARNED",
+      "target_module": "loyalty-core::Clawback",
+      "description": "Omits `points > initial_points - clawed_back_points` guard on Clawback",
+      "status": "KILLED",
+      "wallet_id": "w-prop-clawback",
+      "detected_at_step": 4,
+      "expected_step_output": {
+        "wallet_seq": 3,
+        "step": 4,
+        "status": "ERROR",
+        "review_debt_total": 200,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k4",
+        "error_code": "CLAWBACK_EXCEEDS_EARNED",
+        "deltas": [],
+        "available_balance": 0
+      },
+      "mutant_step_output": {
+        "wallet_seq": 3,
+        "step": 4,
+        "status": "OK",
+        "review_debt_total": 200,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k4",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": 0
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90004,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-clawback",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 500,
+            "expires_at": 200
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 120,
+            "kind": "Redeem",
+            "tx_id": "tx2",
+            "points": 300
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 150,
+            "kind": "Clawback",
+            "tx_id": "tx3",
+            "ref_tx_id": "tx1",
+            "target_lot_id": "L01",
+            "points": 400
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 160,
+            "kind": "Clawback",
+            "tx_id": "tx4",
+            "ref_tx_id": "tx1",
+            "target_lot_id": "L01",
+            "points": 200
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M07_IDEMPOTENCY_ACCEPTS_MUTATED_PAYLOAD",
+      "target_module": "loyalty-core::idempotency_guard",
+      "description": "Returns cached result without verifying payload_sig, masking payload tampering on same key",
+      "status": "KILLED",
+      "wallet_id": "w-prop-idem",
+      "detected_at_step": 3,
+      "expected_step_output": {
+        "wallet_seq": 1,
+        "step": 3,
+        "status": "ERROR",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 400,
+            "lot_id": "L01",
+            "initial_points": 400,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "idem-1",
+        "error_code": "IDEMPOTENCY_CONFLICT",
+        "deltas": [],
+        "available_balance": 400
+      },
+      "mutant_step_output": {
+        "wallet_seq": 1,
+        "step": 3,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 400,
+            "lot_id": "L01",
+            "initial_points": 400,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": true,
+        "idempotency_key": "idem-1",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": 400
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90005,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "SharedRls",
+        "wallet_id": "w-prop-idem",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "idem-1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 400,
+            "expires_at": 500
+          },
+          {
+            "step": 2,
+            "idempotency_key": "idem-1",
+            "tx_time": 120,
+            "kind": "Earn",
+            "tx_id": "tx1-retry",
+            "lot_id": "L01",
+            "points": 400,
+            "expires_at": 500
+          },
+          {
+            "step": 3,
+            "idempotency_key": "idem-1",
+            "tx_time": 130,
+            "kind": "Earn",
+            "tx_id": "tx1-tampered",
+            "lot_id": "L01",
+            "points": 900,
+            "expires_at": 500
+          },
+          {
+            "step": 4,
+            "idempotency_key": "idem-1",
+            "tx_time": 140,
+            "kind": "Redeem",
+            "tx_id": "tx1-redeem",
+            "points": 100
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M08_SYNC_EXPIRE_UNBOUNDED_OVER_50",
+      "target_module": "loyalty-core::MAX_SYNC_EXPIRE_LOTS",
+      "description": "Removes 50-lot bound on synchronous expiration sweep, violating bounded latency invariant",
+      "status": "KILLED",
+      "wallet_id": "w-prop-50chunk",
+      "detected_at_step": 56,
+      "expected_step_output": {
+        "wallet_seq": 56,
+        "step": 56,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L001",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L002",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L003",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L004",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L005",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L006",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L007",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L008",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L009",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L010",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L011",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L012",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L013",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L014",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L015",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L016",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L017",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L018",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L019",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L020",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L021",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L022",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L023",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L024",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L025",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L026",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L027",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L028",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L029",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L030",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L031",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L032",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L033",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L034",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L035",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L036",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L037",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L038",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L039",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L040",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L041",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L042",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L043",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L044",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L045",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L046",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L047",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L048",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L049",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L050",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L051",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L052",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L053",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L054",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L055",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 25,
+            "lot_id": "L999",
+            "initial_points": 25,
+            "expires_at": 600,
+            "expired_points": 0,
+            "earned_at": 300
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k-earn-after-55",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L001",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L002",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L003",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L004",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L005",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L006",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L007",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L008",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L009",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L010",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L011",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L012",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L013",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L014",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L015",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L016",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L017",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L018",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L019",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L020",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L021",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L022",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L023",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L024",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L025",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L026",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L027",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L028",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L029",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L030",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L031",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L032",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L033",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L034",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L035",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L036",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L037",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L038",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L039",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L040",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L041",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L042",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L043",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L044",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L045",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L046",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L047",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L048",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L049",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L050",
+            "delta": -10
+          },
+          {
+            "reason": "EARN",
+            "lot_id": "L999",
+            "delta": 25
+          }
+        ],
+        "available_balance": 25
+      },
+      "mutant_step_output": {
+        "wallet_seq": 56,
+        "step": 56,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 0,
+            "lot_id": "L001",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L002",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L003",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L004",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L005",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L006",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L007",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L008",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L009",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L010",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L011",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L012",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L013",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L014",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L015",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L016",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L017",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L018",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L019",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L020",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L021",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L022",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L023",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L024",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L025",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L026",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L027",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L028",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L029",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L030",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L031",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L032",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L033",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L034",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L035",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L036",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L037",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L038",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L039",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L040",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L041",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L042",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L043",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L044",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L045",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L046",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L047",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L048",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L049",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 0,
+            "lot_id": "L050",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 10,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L051",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L052",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L053",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L054",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 10,
+            "lot_id": "L055",
+            "initial_points": 10,
+            "expires_at": 200,
+            "expired_points": 0,
+            "earned_at": 100
+          },
+          {
+            "remaining_points": 25,
+            "lot_id": "L999",
+            "initial_points": 25,
+            "expires_at": 600,
+            "expired_points": 0,
+            "earned_at": 300
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k-earn-after-55",
+        "error_code": null,
+        "deltas": [
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L001",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L002",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L003",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L004",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L005",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L006",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L007",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L008",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L009",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L010",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L011",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L012",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L013",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L014",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L015",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L016",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L017",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L018",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L019",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L020",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L021",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L022",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L023",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L024",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L025",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L026",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L027",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L028",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L029",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L030",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L031",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L032",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L033",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L034",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L035",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L036",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L037",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L038",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L039",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L040",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L041",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L042",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L043",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L044",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L045",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L046",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L047",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L048",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L049",
+            "delta": -10
+          },
+          {
+            "reason": "EXPIRE_SWEEP",
+            "lot_id": "L050",
+            "delta": -10
+          },
+          {
+            "reason": "EARN",
+            "lot_id": "L999",
+            "delta": 25
+          },
+          {
+            "lot_id": "L051",
+            "delta": -10,
+            "reason": "EXPIRE_SWEEP"
+          }
+        ],
+        "available_balance": 25
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90006,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-50chunk",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k-earn-1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-1",
+            "lot_id": "L001",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k-earn-2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-2",
+            "lot_id": "L002",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k-earn-3",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-3",
+            "lot_id": "L003",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k-earn-4",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-4",
+            "lot_id": "L004",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k-earn-5",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-5",
+            "lot_id": "L005",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 6,
+            "idempotency_key": "k-earn-6",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-6",
+            "lot_id": "L006",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 7,
+            "idempotency_key": "k-earn-7",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-7",
+            "lot_id": "L007",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 8,
+            "idempotency_key": "k-earn-8",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-8",
+            "lot_id": "L008",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 9,
+            "idempotency_key": "k-earn-9",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-9",
+            "lot_id": "L009",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 10,
+            "idempotency_key": "k-earn-10",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-10",
+            "lot_id": "L010",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 11,
+            "idempotency_key": "k-earn-11",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-11",
+            "lot_id": "L011",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 12,
+            "idempotency_key": "k-earn-12",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-12",
+            "lot_id": "L012",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 13,
+            "idempotency_key": "k-earn-13",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-13",
+            "lot_id": "L013",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 14,
+            "idempotency_key": "k-earn-14",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-14",
+            "lot_id": "L014",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 15,
+            "idempotency_key": "k-earn-15",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-15",
+            "lot_id": "L015",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 16,
+            "idempotency_key": "k-earn-16",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-16",
+            "lot_id": "L016",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 17,
+            "idempotency_key": "k-earn-17",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-17",
+            "lot_id": "L017",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 18,
+            "idempotency_key": "k-earn-18",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-18",
+            "lot_id": "L018",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 19,
+            "idempotency_key": "k-earn-19",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-19",
+            "lot_id": "L019",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 20,
+            "idempotency_key": "k-earn-20",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-20",
+            "lot_id": "L020",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 21,
+            "idempotency_key": "k-earn-21",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-21",
+            "lot_id": "L021",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 22,
+            "idempotency_key": "k-earn-22",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-22",
+            "lot_id": "L022",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 23,
+            "idempotency_key": "k-earn-23",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-23",
+            "lot_id": "L023",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 24,
+            "idempotency_key": "k-earn-24",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-24",
+            "lot_id": "L024",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 25,
+            "idempotency_key": "k-earn-25",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-25",
+            "lot_id": "L025",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 26,
+            "idempotency_key": "k-earn-26",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-26",
+            "lot_id": "L026",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 27,
+            "idempotency_key": "k-earn-27",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-27",
+            "lot_id": "L027",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 28,
+            "idempotency_key": "k-earn-28",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-28",
+            "lot_id": "L028",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 29,
+            "idempotency_key": "k-earn-29",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-29",
+            "lot_id": "L029",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 30,
+            "idempotency_key": "k-earn-30",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-30",
+            "lot_id": "L030",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 31,
+            "idempotency_key": "k-earn-31",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-31",
+            "lot_id": "L031",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 32,
+            "idempotency_key": "k-earn-32",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-32",
+            "lot_id": "L032",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 33,
+            "idempotency_key": "k-earn-33",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-33",
+            "lot_id": "L033",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 34,
+            "idempotency_key": "k-earn-34",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-34",
+            "lot_id": "L034",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 35,
+            "idempotency_key": "k-earn-35",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-35",
+            "lot_id": "L035",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 36,
+            "idempotency_key": "k-earn-36",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-36",
+            "lot_id": "L036",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 37,
+            "idempotency_key": "k-earn-37",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-37",
+            "lot_id": "L037",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 38,
+            "idempotency_key": "k-earn-38",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-38",
+            "lot_id": "L038",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 39,
+            "idempotency_key": "k-earn-39",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-39",
+            "lot_id": "L039",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 40,
+            "idempotency_key": "k-earn-40",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-40",
+            "lot_id": "L040",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 41,
+            "idempotency_key": "k-earn-41",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-41",
+            "lot_id": "L041",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 42,
+            "idempotency_key": "k-earn-42",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-42",
+            "lot_id": "L042",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 43,
+            "idempotency_key": "k-earn-43",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-43",
+            "lot_id": "L043",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 44,
+            "idempotency_key": "k-earn-44",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-44",
+            "lot_id": "L044",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 45,
+            "idempotency_key": "k-earn-45",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-45",
+            "lot_id": "L045",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 46,
+            "idempotency_key": "k-earn-46",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-46",
+            "lot_id": "L046",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 47,
+            "idempotency_key": "k-earn-47",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-47",
+            "lot_id": "L047",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 48,
+            "idempotency_key": "k-earn-48",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-48",
+            "lot_id": "L048",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 49,
+            "idempotency_key": "k-earn-49",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-49",
+            "lot_id": "L049",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 50,
+            "idempotency_key": "k-earn-50",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-50",
+            "lot_id": "L050",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 51,
+            "idempotency_key": "k-earn-51",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-51",
+            "lot_id": "L051",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 52,
+            "idempotency_key": "k-earn-52",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-52",
+            "lot_id": "L052",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 53,
+            "idempotency_key": "k-earn-53",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-53",
+            "lot_id": "L053",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 54,
+            "idempotency_key": "k-earn-54",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-54",
+            "lot_id": "L054",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 55,
+            "idempotency_key": "k-earn-55",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx-e-55",
+            "lot_id": "L055",
+            "points": 10,
+            "expires_at": 200
+          },
+          {
+            "step": 56,
+            "idempotency_key": "k-earn-after-55",
+            "tx_time": 300,
+            "kind": "Earn",
+            "tx_id": "tx-e-56",
+            "lot_id": "L999",
+            "points": 25,
+            "expires_at": 600
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M09_REDEEM_ALLOWS_NEGATIVE_OVERDRAW",
+      "target_module": "loyalty-core::Redeem",
+      "description": "Omits `points > available_balance` check, allowing negative wallet balance",
+      "status": "KILLED",
+      "wallet_id": "w-prop-int",
+      "detected_at_step": 5,
+      "expected_step_output": {
+        "wallet_seq": 1,
+        "step": 5,
+        "status": "ERROR",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 500,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": "INSUFFICIENT_BALANCE",
+        "deltas": [],
+        "available_balance": 500
+      },
+      "mutant_step_output": {
+        "wallet_seq": 1,
+        "step": 5,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 500,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": -1
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90001,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-int",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 0,
+            "expires_at": 500
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": -50,
+            "expires_at": 500
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L01",
+            "points": 500,
+            "expires_at": 500
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 0
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx5",
+            "points": 501
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M10_EARN_ACCEPTS_ZERO_POINTS",
+      "target_module": "loyalty-core::Earn",
+      "description": "Uses `points < 0` instead of `points <= 0`, accepting zero-point lot creation",
+      "status": "KILLED",
+      "wallet_id": "w-prop-int",
+      "detected_at_step": 1,
+      "expected_step_output": {
+        "wallet_seq": 0,
+        "step": 1,
+        "status": "ERROR",
+        "review_debt_total": 0,
+        "lots": [],
+        "idempotent_replay": false,
+        "idempotency_key": "k1",
+        "error_code": "INVALID_POINTS",
+        "deltas": [],
+        "available_balance": 0
+      },
+      "mutant_step_output": {
+        "wallet_seq": 0,
+        "step": 1,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [],
+        "idempotent_replay": false,
+        "idempotency_key": "k1",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": 0
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90001,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-int",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 0,
+            "expires_at": 500
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": -50,
+            "expires_at": 500
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L01",
+            "points": 500,
+            "expires_at": 500
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 0
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx5",
+            "points": 501
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M11_IDEMPOTENT_REPLAY_INCREMENTS_WALLET_SEQ",
+      "target_module": "loyalty-core::idempotency_guard",
+      "description": "Increments wallet_seq on duplicate idempotent retry, corrupting outbox sequence watermark",
+      "status": "KILLED",
+      "wallet_id": "w-prop-idem",
+      "detected_at_step": 2,
+      "expected_step_output": {
+        "wallet_seq": 1,
+        "step": 2,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 400,
+            "lot_id": "L01",
+            "initial_points": 400,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": true,
+        "idempotency_key": "idem-1",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": 400
+      },
+      "mutant_step_output": {
+        "wallet_seq": 2,
+        "step": 2,
+        "status": "OK",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 400,
+            "lot_id": "L01",
+            "initial_points": 400,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": true,
+        "idempotency_key": "idem-1",
+        "error_code": null,
+        "deltas": [],
+        "available_balance": 400
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90005,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "SharedRls",
+        "wallet_id": "w-prop-idem",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "idem-1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 400,
+            "expires_at": 500
+          },
+          {
+            "step": 2,
+            "idempotency_key": "idem-1",
+            "tx_time": 120,
+            "kind": "Earn",
+            "tx_id": "tx1-retry",
+            "lot_id": "L01",
+            "points": 400,
+            "expires_at": 500
+          },
+          {
+            "step": 3,
+            "idempotency_key": "idem-1",
+            "tx_time": 130,
+            "kind": "Earn",
+            "tx_id": "tx1-tampered",
+            "lot_id": "L01",
+            "points": 900,
+            "expires_at": 500
+          },
+          {
+            "step": 4,
+            "idempotency_key": "idem-1",
+            "tx_time": 140,
+            "kind": "Redeem",
+            "tx_id": "tx1-redeem",
+            "points": 100
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M12_ERROR_COMMAND_MUTATES_WALLET_SEQ",
+      "target_module": "loyalty-core::execute_trace_command",
+      "description": "Fails to roll back wallet_seq on rejected command",
+      "status": "KILLED",
+      "wallet_id": "w-prop-int",
+      "detected_at_step": 5,
+      "expected_step_output": {
+        "wallet_seq": 1,
+        "step": 5,
+        "status": "ERROR",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 500,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": "INSUFFICIENT_BALANCE",
+        "deltas": [],
+        "available_balance": 500
+      },
+      "mutant_step_output": {
+        "wallet_seq": 2,
+        "step": 5,
+        "status": "ERROR",
+        "review_debt_total": 0,
+        "lots": [
+          {
+            "remaining_points": 500,
+            "lot_id": "L01",
+            "initial_points": 500,
+            "expires_at": 500,
+            "expired_points": 0,
+            "earned_at": 100
+          }
+        ],
+        "idempotent_replay": false,
+        "idempotency_key": "k5",
+        "error_code": "INSUFFICIENT_BALANCE",
+        "deltas": [],
+        "available_balance": 500
+      },
+      "minimal_trace_input": {
+        "protocol_version": "1.0",
+        "seed": 90001,
+        "tenant_id": "tenant-retail-a",
+        "isolation_mode": "DeploymentStamp",
+        "wallet_id": "w-prop-int",
+        "commands": [
+          {
+            "step": 1,
+            "idempotency_key": "k1",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx1",
+            "lot_id": "L01",
+            "points": 0,
+            "expires_at": 500
+          },
+          {
+            "step": 2,
+            "idempotency_key": "k2",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx2",
+            "lot_id": "L01",
+            "points": -50,
+            "expires_at": 500
+          },
+          {
+            "step": 3,
+            "idempotency_key": "k3",
+            "tx_time": 100,
+            "kind": "Earn",
+            "tx_id": "tx3",
+            "lot_id": "L01",
+            "points": 500,
+            "expires_at": 500
+          },
+          {
+            "step": 4,
+            "idempotency_key": "k4",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx4",
+            "points": 0
+          },
+          {
+            "step": 5,
+            "idempotency_key": "k5",
+            "tx_time": 110,
+            "kind": "Redeem",
+            "tx_id": "tx5",
+            "points": 501
+          }
+        ]
+      }
+    },
+    {
+      "mutant_id": "M13_TLA_OUTBOX_NO_WATERMARK_GUARD",
+      "target_module": "formal/tla/OutboxWorkerLease.tla",
+      "description": "Omits `s = consumer_watermark + 1` check on downstream delivery, causing duplicate application after worker crash and lease expiry takeover",
+      "status": "KILLED",
+      "violated_invariant": "Inv_WatermarkIdempotency violated: event seq=1 applied 2 times",
+      "counterexample_trace": [
+        "Init -> watermark=0, applied_count=[0, 0], status=['PENDING', 'PENDING']",
+        "ClaimOutboxRow(w1, seq=1) -> watermark=0, applied_count=[0, 0], status=['LEASED', 'PENDING']",
+        "DeliverDownstream(w1, seq=1) -> watermark=1, applied_count=[1, 0], status=['LEASED', 'PENDING']",
+        "WorkerCrashAfterDelivery(w1, seq=1) -> watermark=1, applied_count=[1, 0], status=['LEASED', 'PENDING']",
+        "DeliverDownstream(w1, seq=1) -> watermark=1, applied_count=[2, 0], status=['LEASED', 'PENDING']"
+      ]
+    }
+  ]
+}

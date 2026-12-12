@@ -187,6 +187,10 @@ def parseInputPath : List String → Option String
     if path.startsWith "-" then none else some path
   | _ :: rest => parseInputPath rest
 
+/-- Check if a CLI flag is present. -/
+def hasFlag (args : List String) (flag : String) : Bool :=
+  args.any (· == flag)
+
 /-- Read all lines from `stdin` until EOF. -/
 partial def readAllStdin (acc : String := "") : IO String := do
   let stdin ← IO.getStdin
@@ -196,37 +200,82 @@ partial def readAllStdin (acc : String := "") : IO String := do
   else
     readAllStdin (acc ++ line)
 
+/-- Evaluate a single raw JSON string and return rendered TraceOutput JSON (pretty or compact). -/
+def evaluateRawJson (rawJson : String) (compact : Bool := false) : Except String String := do
+  let root ← Json.parse rawJson
+  let traceObj := match getObjField? root "commands" with
+    | some _ => root
+    | none =>
+      match getObjField? root "input" with
+      | some inner => inner
+      | none => root
+  let protocolVersion := getStrFieldD traceObj "protocol_version" "1.0"
+  let seed := getNatFieldD traceObj "seed" 1
+  let walletId := getStrFieldD traceObj "wallet_id" "w-default"
+  let cmdsJson ← match getObjField? traceObj "commands" with
+    | some (.arr arr) => pure arr
+    | _ => throw "Missing or invalid 'commands' array in TraceInput JSON"
+  let cmds ← parseCommandList cmdsJson
+  let initState : WalletState := { wallet_id := walletId }
+  let (finalState, stepResults) := runTrace initState cmds
+  let rendered := renderTraceOutput protocolVersion seed walletId finalState stepResults
+  if compact then
+    let parsedOut ← Json.parse rendered
+    return parsedOut.compress
+  else
+    return rendered
+
+/-- Stream newline-delimited JSON traces from stdin until EOF. -/
+partial def runBatchJsonlStdin (stdout : IO.FS.Stream) : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let line ← stdin.getLine
+  if line.isEmpty then
+    return 0
+  let trimmed := line.trim
+  if trimmed.isEmpty then
+    runBatchJsonlStdin stdout
+  else
+    match evaluateRawJson trimmed true with
+    | .error err =>
+      IO.eprintln s!"Failed to evaluate batch line: {err}"
+      return 1
+    | .ok compactOut =>
+      stdout.putStrLn compactOut
+      stdout.flush
+      runBatchJsonlStdin stdout
+
 /-- Main entry point for `loyalty-oracle`. -/
 def main (args : List String) : IO UInt32 := do
-  let rawJson ← match parseInputPath args with
-    | some path => IO.FS.readFile path
-    | none => readAllStdin
-  match Json.parse rawJson with
-  | .error err =>
-    IO.eprintln s!"Failed to parse input JSON: {err}"
-    return 1
-  | .ok root =>
-    -- Support either a direct TraceInput object or `{ "input": TraceInput }`
-    let traceObj := match getObjField? root "commands" with
-      | some _ => root
-      | none =>
-        match getObjField? root "input" with
-        | some inner => inner
-        | none => root
-    let protocolVersion := getStrFieldD traceObj "protocol_version" "1.0"
-    let seed := getNatFieldD traceObj "seed" 1
-    let walletId := getStrFieldD traceObj "wallet_id" "w-default"
-    let cmdsJson ← match getObjField? traceObj "commands" with
-      | some (.arr arr) => pure arr
-      | _ =>
-        IO.eprintln "Missing or invalid 'commands' array in TraceInput JSON"
-        return 1
-    match parseCommandList cmdsJson with
+  if hasFlag args "--version" || hasFlag args "-v" then
+    IO.println "loyalty-oracle 0.1.0 (lean4 v4.15.0)"
+    return 0
+
+  if hasFlag args "--batch-jsonl" then
+    let stdout ← IO.getStdout
+    match parseInputPath args with
+    | some path =>
+      let content ← IO.FS.readFile path
+      for line in content.splitOn "\n" do
+        let trimmed := line.trim
+        if !trimmed.isEmpty then
+          match evaluateRawJson trimmed true with
+          | .error err =>
+            IO.eprintln s!"Failed to evaluate batch line: {err}"
+            return 1
+          | .ok compactOut =>
+            stdout.putStrLn compactOut
+      stdout.flush
+      return 0
+    | none =>
+      runBatchJsonlStdin stdout
+  else
+    let rawJson ← match parseInputPath args with
+      | some path => IO.FS.readFile path
+      | none => readAllStdin
+    match evaluateRawJson rawJson false with
     | .error err =>
-      IO.eprintln s!"Failed to parse commands: {err}"
+      IO.eprintln s!"Failed to evaluate input JSON: {err}"
       return 1
-    | .ok cmds =>
-      let initState : WalletState := { wallet_id := walletId }
-      let (finalState, stepResults) := runTrace initState cmds
-      IO.println (renderTraceOutput protocolVersion seed walletId finalState stepResults)
+    | .ok rendered =>
+      IO.println rendered
       return 0

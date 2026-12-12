@@ -34,12 +34,16 @@ Self-Contained HorizonDB DDL Contract & RLS/Partition/PII Verification Suite.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
+import os
 import pathlib
 import re
 import sqlite3
+import subprocess
 import sys
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONTRACT_SQL = ROOT / "contracts" / "sql-contract.sql"
@@ -481,10 +485,88 @@ def run_sqlite_simulation() -> None:
     conn.close()
 
 
+def run_postgresql_pgtap_verification(pg_dsn: str) -> Dict[str, Any]:
+    ver_proc = subprocess.run(
+        ["psql", pg_dsn, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", "SELECT version();"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=15,
+    )
+    pg_version = ver_proc.stdout.decode("utf-8").strip()
+
+    tap_proc = subprocess.run(
+        ["psql", pg_dsn, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", str(PGTAP_SQL)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=30,
+    )
+    tap_lines = [ln.strip() for ln in tap_proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+    ok_lines = [ln for ln in tap_lines if ln.startswith("ok ")]
+    not_ok_lines = [ln for ln in tap_lines if ln.startswith("not ok ")]
+    if not_ok_lines or len(ok_lines) < 10:
+        raise AssertionError(
+            f"pgTAP suite failed or incomplete on real PostgreSQL (ok={len(ok_lines)}, not_ok={len(not_ok_lines)}): {tap_lines}"
+        )
+    return {
+        "executed": True,
+        "engine_kind": "real_postgresql",
+        "pg_version": pg_version,
+        "pgtap_plan": "1..10",
+        "passed_assertions": len(ok_lines),
+        "failed_assertions": len(not_ok_lines),
+    }
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify HorizonDB SQL contracts, real PostgreSQL pgTAP, and SQLite simulation.")
+    parser.add_argument(
+        "--pg-dsn",
+        type=str,
+        default=os.environ.get("TEST_DATABASE_URL") or os.environ.get("PG_DSN") or os.environ.get("DATABASE_URL"),
+        help="PostgreSQL connection string for real pgTAP & RLS verification",
+    )
+    parser.add_argument(
+        "--require-postgresql",
+        action="store_true",
+        help="Fail immediately if real PostgreSQL verification cannot be executed",
+    )
+    args = parser.parse_args()
+
     verify_static_contracts()
     run_sqlite_simulation()
+
+    pg_report: Dict[str, Any] = {
+        "executed": False,
+        "engine_kind": "not_executed",
+        "reason": "No --pg-dsn / TEST_DATABASE_URL provided",
+    }
+    dsn = args.pg_dsn
+    if not dsn:
+        # Probe default local loyalty_test database if available
+        probe = subprocess.run(
+            ["psql", "postgresql://localhost/loyalty_test", "-X", "-q", "-t", "-A", "-c", "SELECT 1;"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if probe.returncode == 0:
+            dsn = "postgresql://localhost/loyalty_test"
+
+    if dsn:
+        pg_report = run_postgresql_pgtap_verification(dsn)
+    elif args.require_postgresql:
+        print("[FAIL] --require-postgresql specified but no PostgreSQL DSN is reachable.", file=sys.stderr)
+        return 1
+
+    report = {
+        "status": "PASS",
+        "static_ddl_contract_verified": True,
+        "real_postgresql_pgtap": pg_report,
+        "sqlite_simulation_verified": True,
+    }
     print("OK: All 20 contract tables, partitions, fail-closed RLS policies, worker discovery functions, and PII anonymizer rules verified.")
+    print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 
 

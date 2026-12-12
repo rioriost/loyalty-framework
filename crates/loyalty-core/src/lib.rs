@@ -68,6 +68,8 @@ pub enum LedgerError {
     InvalidPoints,
     #[error("CAMPAIGN_BUDGET_EXHAUSTED")]
     CampaignBudgetExhausted,
+    #[error("IDEMPOTENCY_CONFLICT")]
+    IdempotencyConflict,
 }
 
 impl LedgerError {
@@ -81,6 +83,7 @@ impl LedgerError {
             LedgerError::DuplicateLotId => "DUPLICATE_LOT_ID",
             LedgerError::InvalidPoints => "INVALID_POINTS",
             LedgerError::CampaignBudgetExhausted => "CAMPAIGN_BUDGET_EXHAUSTED",
+            LedgerError::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
         }
     }
 }
@@ -167,6 +170,8 @@ pub struct EarnRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IdempotencyRecord {
     pub idempotency_key: String,
+    #[serde(default)]
+    pub payload_sig: String,
     pub status: String,
     pub error_code: Option<String>,
     pub tx_id: String,
@@ -290,6 +295,38 @@ pub struct TraceCommand {
     pub target_lot_id: Option<String>,
     #[serde(default)]
     pub campaign_id: Option<String>,
+}
+
+impl TraceCommand {
+    /// Canonical payload signature for `idempotency_key` conflict detection (`IDEMPOTENCY_CONFLICT`).
+    pub fn payload_sig(&self) -> String {
+        match self.kind {
+            TraceCommandKind::Earn => {
+                let lot_id = self
+                    .lot_id
+                    .clone()
+                    .unwrap_or_else(|| format!("lot-{}", self.tx_id));
+                format!("Earn|{}|{}", lot_id, self.points)
+            }
+            TraceCommandKind::Redeem => format!("Redeem|{}", self.points),
+            TraceCommandKind::PartialReturn => {
+                let ref_tx_id = self.ref_tx_id.clone().unwrap_or_default();
+                format!("PartialReturn|{}|{}", ref_tx_id, self.points)
+            }
+            TraceCommandKind::Clawback => {
+                let ref_tx_id = self.ref_tx_id.clone().unwrap_or_default();
+                let target_lot_id = self.target_lot_id.clone().unwrap_or_default();
+                format!("Clawback|{}|{}|{}", ref_tx_id, target_lot_id, self.points)
+            }
+            TraceCommandKind::AdminAdjust => {
+                let lot_id = self
+                    .lot_id
+                    .clone()
+                    .unwrap_or_else(|| format!("adj-{}", self.tx_id));
+                format!("AdminAdjust|{}|{}", lot_id, self.points)
+            }
+        }
+    }
 }
 
 fn default_tenant_id() -> String {
@@ -504,8 +541,24 @@ impl WalletState {
 
     /// Executes a single `TraceCommand` deterministically.
     pub fn execute_trace_command(&mut self, cmd: &TraceCommand) -> StepOutput {
-        // 1. Check idempotency first: if replayed, state does NOT change and deltas = []
+        let payload_sig = cmd.payload_sig();
+        // 1. Check idempotency first: if replayed with matching payload, state does NOT change and deltas = [];
+        //    if replayed with mutated payload, return IDEMPOTENCY_CONFLICT and leave state unchanged.
         if let Some(existing) = self.idempotency_records.get(&cmd.idempotency_key).cloned() {
+            if !existing.payload_sig.is_empty() && existing.payload_sig != payload_sig {
+                return StepOutput {
+                    step: cmd.step,
+                    idempotency_key: cmd.idempotency_key.clone(),
+                    status: "ERROR".to_string(),
+                    error_code: Some(LedgerError::IdempotencyConflict.code().to_string()),
+                    idempotent_replay: false,
+                    wallet_seq: self.wallet_seq,
+                    available_balance: self.available_balance,
+                    review_debt_total: self.review_debt_total,
+                    lots: self.sorted_lot_snapshots(),
+                    deltas: Vec::new(),
+                };
+            }
             return StepOutput {
                 step: cmd.step,
                 idempotency_key: cmd.idempotency_key.clone(),
@@ -856,6 +909,7 @@ impl WalletState {
                     cmd.idempotency_key.clone(),
                     IdempotencyRecord {
                         idempotency_key: cmd.idempotency_key.clone(),
+                        payload_sig: payload_sig.clone(),
                         status: "OK".to_string(),
                         error_code: None,
                         tx_id: cmd.tx_id.clone(),
@@ -897,6 +951,7 @@ impl WalletState {
                     cmd.idempotency_key.clone(),
                     IdempotencyRecord {
                         idempotency_key: cmd.idempotency_key.clone(),
+                        payload_sig,
                         status: "ERROR".to_string(),
                         error_code: Some(code.clone()),
                         tx_id: cmd.tx_id.clone(),

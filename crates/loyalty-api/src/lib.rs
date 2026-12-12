@@ -17,6 +17,9 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
 
+pub mod repository;
+pub use repository::{PostgresLedgerRepository, RlsLiveVerificationReport};
+
 #[derive(Debug, Error)]
 pub enum ApiError {
     #[error("Missing or invalid tenant context (RLS fail-closed)")]
@@ -279,6 +282,7 @@ pub struct TenantTx {
     pub tenant_id: String,
     pub isolation_mode: IsolationMode,
     pub store: Arc<TenantStore>,
+    pub pg_repo: Option<Arc<PostgresLedgerRepository>>,
 }
 
 impl TenantTx {
@@ -312,6 +316,7 @@ impl TenantTx {
             tenant_id,
             isolation_mode: resolved_mode,
             store,
+            pg_repo: state.pg_repo.clone(),
         })
     }
 
@@ -352,6 +357,7 @@ pub struct AppState {
     pub stamp_stores: Arc<RwLock<HashMap<String, Arc<TenantStore>>>>,
     pub shared_rls_stores: Arc<RwLock<HashMap<String, Arc<TenantStore>>>>,
     pub confidential_ledger: Arc<Mutex<Vec<ConfidentialLedgerEntry>>>,
+    pub pg_repo: Option<Arc<PostgresLedgerRepository>>,
 }
 
 impl Default for AppState {
@@ -401,12 +407,25 @@ impl AppState {
             }
         }
 
+        let pg_repo = std::env::var("PG_DSN")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|dsn| Arc::new(PostgresLedgerRepository::new(dsn)));
+
         Self {
             tenant_registry: Arc::new(RwLock::new(registry)),
             stamp_stores: Arc::new(RwLock::new(stamp_map)),
             shared_rls_stores: Arc::new(RwLock::new(rls_map)),
             confidential_ledger: Arc::new(Mutex::new(Vec::new())),
+            pg_repo,
         }
+    }
+
+    pub fn with_postgres(dsn: impl Into<String>) -> Self {
+        let mut state = Self::new();
+        state.pg_repo = Some(Arc::new(PostgresLedgerRepository::new(dsn)));
+        state
     }
 
     pub async fn get_or_create_stamp_store(&self, tenant_id: &str) -> Arc<TenantStore> {
@@ -645,7 +664,36 @@ async fn execute_wallet_command(
     tx: &TenantTx,
     wallet_id: &str,
     cmd: TraceCommand,
-) -> (LedgerCommandResponse, Option<TransactionRecord>) {
+) -> Result<(LedgerCommandResponse, Option<TransactionRecord>), ApiError> {
+    if let Some(pg_repo) = &tx.pg_repo {
+        // Execute directly on PostgreSQL 17 first so `SELECT ... FOR UPDATE` on `loyalty.wallet`
+        // serializes concurrent writers at the database row level under `SET LOCAL ROLE loyalty_app_role`
+        // and `SET LOCAL app.tenant_id`.
+        let pg_step_out = pg_repo
+            .execute_command(&tx.tenant_id, wallet_id, &cmd)
+            .await?;
+
+        let wallet_mutex = tx.lock_wallet(wallet_id).await;
+        let mut wallet = wallet_mutex.lock().await;
+        let new_tx = if pg_step_out.status == "OK" && !pg_step_out.idempotent_replay {
+            let prev_tx_len = wallet.transactions.len();
+            let _ = wallet.execute_trace_command(&cmd);
+            wallet.available_balance = pg_step_out.available_balance;
+            wallet.review_debt_total = pg_step_out.review_debt_total;
+            wallet.wallet_seq = pg_step_out.wallet_seq;
+            wallet.outbox_watermark_seq = pg_step_out.wallet_seq;
+            if wallet.transactions.len() > prev_tx_len {
+                wallet.transactions.last().cloned()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let resp = step_to_response(wallet_id, pg_step_out);
+        return Ok((resp, new_tx));
+    }
+
     let wallet_mutex = tx.lock_wallet(wallet_id).await;
     let mut wallet = wallet_mutex.lock().await;
     let prev_tx_len = wallet.transactions.len();
@@ -656,7 +704,7 @@ async fn execute_wallet_command(
         None
     };
     let resp = step_to_response(wallet_id, step_out);
-    (resp, new_tx)
+    Ok((resp, new_tx))
 }
 
 async fn post_earns(
@@ -684,7 +732,7 @@ async fn post_earns(
         campaign_id: req.campaign_id,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await;
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
     if let Some(rec) = new_tx {
         tx.store
             .tx_index
@@ -725,7 +773,7 @@ async fn post_redemptions(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await;
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
     if let Some(rec) = new_tx {
         tx.store
             .tx_index
@@ -734,9 +782,7 @@ async fn post_redemptions(
             .insert(rec.tx_id.clone(), rec);
     }
 
-    let status_code = if resp.status == "ERROR"
-        && resp.error_code.as_deref() == Some("INSUFFICIENT_BALANCE")
-    {
+    let status_code = if resp.status == "ERROR" {
         StatusCode::CONFLICT
     } else {
         StatusCode::OK
@@ -775,7 +821,7 @@ async fn post_returns(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await;
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
     if let Some(rec) = new_tx {
         if rec.review_shortfall > 0 {
             let case_id = format!("REV-{}", rec.tx_id);
@@ -849,7 +895,7 @@ async fn post_adjustments(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await;
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
     let ledger_proof = if let Some(mut rec) = new_tx {
         rec.actor_id = Some(actor_id.to_string());
         rec.approver_id = Some(approver_id.to_string());
@@ -1349,13 +1395,23 @@ async fn verify_tenant_isolation(
     let tx = TenantTx::begin(&state, Some(&tenant_id), Some(rec.isolation_mode)).await?;
     let cross_tenant_rejected = tx.enforce_row_tenant("other-unauthorized-tenant").is_err();
 
+    let (pg_live_passed, pg_live_report) = if let Some(pg_repo) = &state.pg_repo {
+        let rep = pg_repo
+            .verify_rls_isolation_live(&tenant_id, "other-unauthorized-tenant")
+            .await?;
+        (rep.all_passed(), Some(rep))
+    } else {
+        (true, None)
+    };
+
     let report = serde_json::json!({
         "tenant_id": rec.tenant_id,
         "isolation_mode": rec.isolation_mode,
-        "passed": missing_ctx_rejected && cross_tenant_rejected,
+        "passed": missing_ctx_rejected && cross_tenant_rejected && pg_live_passed,
         "checks": {
             "rls_fail_closed_when_unset": missing_ctx_rejected,
             "cross_tenant_write_rejected": cross_tenant_rejected,
+            "pg_live_rls_verification": pg_live_report,
             "dedicated_stamp_boundary": rec.isolation_mode == IsolationMode::DeploymentStamp,
             "writer_endpoint": rec.writer_endpoint,
             "key_vault_uri": rec.key_vault_uri
@@ -1898,5 +1954,240 @@ mod tests {
         .await;
         let actual: TraceOutput = serde_json::from_value(trace_resp).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    fn test_pg_dsn() -> String {
+        std::env::var("PG_DSN")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| "postgresql://localhost/loyalty_test".to_string())
+    }
+
+    #[tokio::test]
+    async fn test_pg_real_16_parallel_redeem_race_no_overdraw() {
+        let dsn = test_pg_dsn();
+        let state = AppState::with_postgres(&dsn);
+        let pg_repo = state.pg_repo.as_ref().unwrap().clone();
+
+        let tenant_id = "tenant-retail-a";
+        let wallet_id = "w-pg-race-16";
+        pg_repo.reset_wallet(tenant_id, wallet_id).await.unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Tenant-Id", tenant_id.parse().unwrap());
+        headers.insert("X-Debug-Tx-Time", "1700000000".parse().unwrap());
+        headers.insert("Idempotency-Key", "idem-pg-race-seed".parse().unwrap());
+
+        // Seed 1,000 points into PostgreSQL 17
+        let (seed_status, seed_json) = response_json(
+            post_earns(
+                State(state.clone()),
+                headers,
+                Json(EarnRequest {
+                    wallet_id: wallet_id.to_string(),
+                    tx_id: "tx-pg-race-seed".to_string(),
+                    lot_id: "lot-pg-race-1".to_string(),
+                    points: 1000,
+                    expires_epoch: 1700009000,
+                    campaign_id: None,
+                }),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(seed_status, StatusCode::OK);
+        assert_eq!(seed_json["available_balance"], 1000);
+
+        // Launch 16 parallel Redeem(100 pt) requests against the same wallet in real PostgreSQL 17.
+        // PostgreSQL's `SELECT ... FROM loyalty.wallet ... FOR UPDATE` serializes the 16 transactions.
+        let barrier = Arc::new(tokio::sync::Barrier::new(16));
+        let mut handles = Vec::with_capacity(16);
+        for i in 0..16 {
+            let st = state.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                let mut h = HeaderMap::new();
+                h.insert("X-Tenant-Id", tenant_id.parse().unwrap());
+                h.insert("X-Debug-Tx-Time", "1700000010".parse().unwrap());
+                h.insert(
+                    "Idempotency-Key",
+                    format!("idem-pg-race-redeem-{i}").parse().unwrap(),
+                );
+                b.wait().await;
+                let resp = post_redemptions(
+                    State(st),
+                    h,
+                    Json(RedeemRequest {
+                        wallet_id: wallet_id.to_string(),
+                        tx_id: format!("tx-pg-race-redeem-{i}"),
+                        points: 100,
+                    }),
+                )
+                .await
+                .unwrap();
+                response_json(resp).await
+            }));
+        }
+
+        let mut ok_count = 0usize;
+        let mut conflict_count = 0usize;
+        for handle in handles {
+            let (status, body) = handle.await.unwrap();
+            if status == StatusCode::OK {
+                assert_eq!(body["status"], "OK");
+                assert!(body["available_balance"].as_i64().unwrap() >= 0);
+                ok_count += 1;
+            } else if status == StatusCode::CONFLICT {
+                assert_eq!(body["status"], "ERROR");
+                assert_eq!(body["error_code"], "INSUFFICIENT_BALANCE");
+                assert_eq!(body["available_balance"], 0);
+                conflict_count += 1;
+            } else {
+                panic!("Unexpected HTTP status in 16-parallel Redeem race: {status} / {body}");
+            }
+        }
+
+        // Exactly 10 redemptions of 100 pt succeed (1,000 -> 0 pt) and 6 fail with 409 INSUFFICIENT_BALANCE.
+        assert_eq!(ok_count, 10);
+        assert_eq!(conflict_count, 6);
+
+        // Verify final state in PostgreSQL via an idempotent replay or wallet check
+        let mut verify_headers = HeaderMap::new();
+        verify_headers.insert("X-Tenant-Id", tenant_id.parse().unwrap());
+        let (_, view_json) = response_json(
+            get_wallet(
+                State(state.clone()),
+                verify_headers,
+                Path(wallet_id.to_string()),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(view_json["wallet"]["available_balance"], 0);
+        assert_eq!(view_json["wallet"]["wallet_seq"], 11);
+    }
+
+    #[tokio::test]
+    async fn test_pg_real_rls_fail_closed_and_cross_tenant_rejection() {
+        let dsn = test_pg_dsn();
+        let state = AppState::with_postgres(&dsn);
+        let pg_repo = state.pg_repo.as_ref().unwrap();
+
+        let report = pg_repo
+            .verify_rls_isolation_live("tenant-retail-a", "tenant-card-b")
+            .await
+            .unwrap();
+        assert!(report.pg_version.contains("PostgreSQL"));
+        assert!(report.rls_fail_closed_select_zero);
+        assert!(report.rls_fail_closed_insert_rejected);
+        assert!(report.cross_tenant_select_zero);
+        assert!(report.cross_tenant_insert_rejected);
+        assert!(report.all_passed());
+
+        // Also verify Control Plane isolation verification endpoint executes the live PG RLS checks
+        let (v_status, v_json) = response_json(
+            verify_tenant_isolation(State(state.clone()), Path("tenant-cafe-c".to_string()))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(v_status, StatusCode::OK);
+        assert_eq!(v_json["passed"], true);
+        assert_eq!(
+            v_json["checks"]["pg_live_rls_verification"]["rls_fail_closed_select_zero"],
+            true
+        );
+        assert_eq!(
+            v_json["checks"]["pg_live_rls_verification"]["cross_tenant_insert_rejected"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pg_real_idempotency_replay_and_409_conflict() {
+        let dsn = test_pg_dsn();
+        let state = AppState::with_postgres(&dsn);
+        let pg_repo = state.pg_repo.as_ref().unwrap();
+
+        let tenant_id = "tenant-retail-a";
+        let wallet_id = "w-pg-idem-conflict";
+        pg_repo.reset_wallet(tenant_id, wallet_id).await.unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Tenant-Id", tenant_id.parse().unwrap());
+        headers.insert("X-Debug-Tx-Time", "1700000100".parse().unwrap());
+        headers.insert("Idempotency-Key", "idem-pg-key-1".parse().unwrap());
+
+        // 1. Fresh Earn(500 pt) -> 200 OK, idempotent_replay = false
+        let (s1, b1) = response_json(
+            post_earns(
+                State(state.clone()),
+                headers.clone(),
+                Json(EarnRequest {
+                    wallet_id: wallet_id.to_string(),
+                    tx_id: "tx-pg-idem-1".to_string(),
+                    lot_id: "lot-pg-idem-1".to_string(),
+                    points: 500,
+                    expires_epoch: 1700009000,
+                    campaign_id: None,
+                }),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(b1["idempotent_replay"], false);
+        assert_eq!(b1["available_balance"], 500);
+        assert_eq!(b1["wallet_seq"], 1);
+
+        // 2. Same Idempotency-Key + same payload -> 200 OK, idempotent_replay = true, wallet_seq unchanged
+        let (s2, b2) = response_json(
+            post_earns(
+                State(state.clone()),
+                headers.clone(),
+                Json(EarnRequest {
+                    wallet_id: wallet_id.to_string(),
+                    tx_id: "tx-pg-idem-1-retry".to_string(),
+                    lot_id: "lot-pg-idem-1".to_string(),
+                    points: 500,
+                    expires_epoch: 1700009000,
+                    campaign_id: None,
+                }),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(s2, StatusCode::OK);
+        assert_eq!(b2["idempotent_replay"], true);
+        assert_eq!(b2["available_balance"], 500);
+        assert_eq!(b2["wallet_seq"], 1);
+
+        // 3. Same Idempotency-Key + mutated payload (points: 9999) -> 409 CONFLICT, error_code = IDEMPOTENCY_CONFLICT
+        let (s3, b3) = response_json(
+            post_earns(
+                State(state.clone()),
+                headers,
+                Json(EarnRequest {
+                    wallet_id: wallet_id.to_string(),
+                    tx_id: "tx-pg-idem-1-tampered".to_string(),
+                    lot_id: "lot-pg-idem-1".to_string(),
+                    points: 9999,
+                    expires_epoch: 1700009000,
+                    campaign_id: None,
+                }),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(s3, StatusCode::CONFLICT);
+        assert_eq!(b3["status"], "ERROR");
+        assert_eq!(b3["error_code"], "IDEMPOTENCY_CONFLICT");
+        assert_eq!(b3["idempotent_replay"], false);
+        assert_eq!(b3["available_balance"], 500);
+        assert_eq!(b3["wallet_seq"], 1);
     }
 }

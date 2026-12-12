@@ -29,7 +29,9 @@ import argparse
 import copy
 import dataclasses
 import json
+import os
 import random
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -45,6 +47,7 @@ PROTOCOL_CONTRACT_PATH = REPO_ROOT / "contracts" / "diff-trace-protocol.json"
 LEAN_ORACLE_BIN = REPO_ROOT / "formal" / ".lake" / "build" / "bin" / "loyalty-oracle"
 RUST_ORACLE_DEBUG_BIN = REPO_ROOT / "target" / "debug" / "core-oracle"
 RUST_ORACLE_RELEASE_BIN = REPO_ROOT / "target" / "release" / "core-oracle"
+DB_MIGRATIONS_DIR = REPO_ROOT / "db" / "migrations"
 
 MAX_SYNC_EXPIRE_LOTS = 50
 
@@ -1404,47 +1407,332 @@ def invoke_external_oracle(bin_path: Path, trace_input: Dict[str, Any]) -> Dict[
     return json.loads(proc.stdout.decode("utf-8"))
 
 
+def invoke_external_oracle_batch(bin_path: Path, trace_inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not trace_inputs:
+        return []
+    payload = ("\n".join(json.dumps(t) for t in trace_inputs) + "\n").encode("utf-8")
+    proc = subprocess.run(
+        [str(bin_path), "--batch-jsonl"],
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=120,
+    )
+    lines = [line.strip() for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+    if len(lines) != len(trace_inputs):
+        raise RuntimeError(
+            f"Batch output count mismatch from {bin_path}: expected {len(trace_inputs)}, got {len(lines)}"
+        )
+    return [json.loads(line) for line in lines]
+
+
+def get_binary_version(bin_path: Path) -> str:
+    if not bin_path.exists() or not os.access(bin_path, os.X_OK):
+        raise FileNotFoundError(f"Executable binary not found or not executable: {bin_path}")
+    proc = subprocess.run(
+        [str(bin_path), "--version"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=10,
+    )
+    out = proc.stdout.decode("utf-8").strip()
+    if not out:
+        raise RuntimeError(f"Binary {bin_path} returned empty --version output")
+    return out.splitlines()[0]
+
+
+def get_git_commit_sha() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=5,
+        )
+        return proc.stdout.decode("utf-8").strip()
+    except Exception:
+        return "unknown"
+
+
+def find_psql_binary() -> Optional[str]:
+    found = shutil.which("psql")
+    if found:
+        return found
+    for candidate in (
+        "/opt/homebrew/opt/postgresql@17/bin/psql",
+        "/opt/homebrew/opt/libpq/bin/psql",
+        "/usr/local/opt/postgresql@17/bin/psql",
+        "/usr/bin/psql",
+    ):
+        if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+class PostgresSqlEngine:
+    """
+    Real PostgreSQL 17 Adapter for Differential Verification.
+    Applies production migrations (001..005) and evaluates traces inside real
+    PostgreSQL transactions under `loyalty_app_role` with `FORCE ROW LEVEL SECURITY`
+    (`SET LOCAL app.tenant_id`), `chk_lot_conservation`, and `lot_id TEXT COLLATE "C"`.
+    Never falls back to SQLite.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        cleaned = (dsn or "").strip()
+        if not cleaned:
+            raise ValueError("PostgreSQL DSN is empty; set TEST_DATABASE_URL, DATABASE_URL, or --pg-dsn")
+        if "sqlite" in cleaned.lower():
+            raise ValueError(f"SQLite DSN is prohibited for PostgresSqlEngine: {cleaned}")
+        self.dsn = cleaned
+        psql_bin = find_psql_binary()
+        if not psql_bin:
+            raise RuntimeError("psql client binary not found in PATH or standard locations")
+        self.psql_bin = psql_bin
+        self.server_version = self._verify_and_prepare_schema()
+
+    def _run_psql(self, sql: str, tuples_only: bool = True) -> str:
+        cmd = [self.psql_bin, "-X", "-v", "ON_ERROR_STOP=1", "-q"]
+        if tuples_only:
+            cmd.extend(["-t", "-A"])
+        cmd.extend(["--dbname", self.dsn])
+        proc = subprocess.run(
+            cmd,
+            input=sql.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=120,
+        )
+        return proc.stdout.decode("utf-8")
+
+    def _verify_and_prepare_schema(self) -> str:
+        ver = self._run_psql("SELECT version();").strip()
+        if "PostgreSQL" not in ver:
+            raise RuntimeError(f"Connected database is not PostgreSQL: {ver}")
+
+        has_fn = self._run_psql(
+            "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'loyalty' AND p.proname = 'eval_trace_pg')::text;"
+        ).strip()
+        if has_fn != "t":
+            migration_files = [
+                "001_ledger.sql",
+                "002_partitions.sql",
+                "003_rls.sql",
+                "004_pii_anon.sql",
+                "005_pg_trace_oracle.sql",
+            ]
+            for mig in migration_files:
+                mig_path = DB_MIGRATIONS_DIR / mig
+                if not mig_path.exists():
+                    raise FileNotFoundError(f"Missing required PostgreSQL migration file: {mig_path}")
+                proc = subprocess.run(
+                    [
+                        self.psql_bin,
+                        "-X",
+                        "-v",
+                        "ON_ERROR_STOP=1",
+                        "-q",
+                        "--dbname",
+                        self.dsn,
+                        "-f",
+                        str(mig_path),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                    timeout=60,
+                )
+        return ver.splitlines()[0]
+
+    def evaluate_trace(self, trace_input: Dict[str, Any]) -> Dict[str, Any]:
+        raw = json.dumps(trace_input)
+        sql = f"BEGIN;\nSET LOCAL ROLE loyalty_app_role;\nSELECT loyalty.eval_trace_pg($trace${raw}$trace$::jsonb)::text;\nCOMMIT;\n"
+        out = self._run_psql(sql).strip()
+        lines = [line.strip() for line in out.splitlines() if line.strip().startswith("{")]
+        if not lines:
+            raise RuntimeError(f"PostgresSqlEngine returned no JSON output for seed={trace_input.get('seed')}")
+        return json.loads(lines[-1])
+
+    def evaluate_batch(self, trace_inputs: List[Dict[str, Any]], workers: int = 8) -> List[Dict[str, Any]]:
+        if not trace_inputs:
+            return []
+        chunk_size = max(1, (len(trace_inputs) + workers - 1) // workers)
+        chunks: List[List[Dict[str, Any]]] = [
+            trace_inputs[i : i + chunk_size] for i in range(0, len(trace_inputs), chunk_size)
+        ]
+
+        def _eval_chunk(chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            stmts: List[str] = ["SET synchronous_commit = off;"]
+            tx_batch_size = 50
+            for i in range(0, len(chunk), tx_batch_size):
+                sub = chunk[i : i + tx_batch_size]
+                stmts.append("BEGIN;")
+                stmts.append("SET LOCAL ROLE loyalty_app_role;")
+                for t_in in sub:
+                    raw = json.dumps(t_in)
+                    stmts.append(f"SELECT loyalty.eval_trace_pg($trace${raw}$trace$::jsonb)::text;")
+                stmts.append("COMMIT;")
+            out = self._run_psql("\n".join(stmts))
+            json_lines = [line.strip() for line in out.splitlines() if line.strip().startswith("{")]
+            if len(json_lines) != len(chunk):
+                raise RuntimeError(
+                    f"PostgresSqlEngine batch output count mismatch: expected {len(chunk)}, got {len(json_lines)}"
+                )
+            return [json.loads(line) for line in json_lines]
+
+        results: List[Dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=min(workers, len(chunks))) as pool:
+            for chunk_out in pool.map(_eval_chunk, chunks):
+                results.extend(chunk_out)
+        return results
+
+
+def find_rust_oracle_bin() -> Optional[Path]:
+    if RUST_ORACLE_RELEASE_BIN.exists() and os.access(RUST_ORACLE_RELEASE_BIN, os.X_OK):
+        return RUST_ORACLE_RELEASE_BIN
+    if RUST_ORACLE_DEBUG_BIN.exists() and os.access(RUST_ORACLE_DEBUG_BIN, os.X_OK):
+        return RUST_ORACLE_DEBUG_BIN
+    return None
+
+
 def find_external_oracles() -> List[Tuple[str, Path]]:
     found: List[Tuple[str, Path]] = []
-    if LEAN_ORACLE_BIN.exists():
+    if LEAN_ORACLE_BIN.exists() and os.access(LEAN_ORACLE_BIN, os.X_OK):
         found.append(("lean4-loyalty-oracle", LEAN_ORACLE_BIN))
-    if RUST_ORACLE_RELEASE_BIN.exists():
-        found.append(("rust-core-oracle", RUST_ORACLE_RELEASE_BIN))
-    elif RUST_ORACLE_DEBUG_BIN.exists():
-        found.append(("rust-core-oracle", RUST_ORACLE_DEBUG_BIN))
+    rust_bin = find_rust_oracle_bin()
+    if rust_bin is not None:
+        found.append(("rust-core-oracle", rust_bin))
     return found
+
+
+def record_coverage_from_output(trace_out: Dict[str, Any], coverage_stats: Dict[str, int]) -> None:
+    prev_debt = 0
+    for st in trace_out["steps"]:
+        if st["idempotent_replay"]:
+            coverage_stats["IDEMPOTENT_REPLAY"] += 1
+        if st["error_code"] in coverage_stats:
+            coverage_stats[st["error_code"]] += 1
+        if st["review_debt_total"] > prev_debt:
+            coverage_stats["CLAWBACK_REVIEW_SHORTFALL"] += 1
+        prev_debt = st["review_debt_total"]
+        for d in st["deltas"]:
+            if d["reason"] in coverage_stats:
+                coverage_stats[d["reason"]] += 1
 
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="3-Way Differential Testing Harness (10,000 Seeds)")
     parser.add_argument("--seeds", type=int, default=10000, help="Number of random seeds to evaluate (default: 10000)")
     parser.add_argument("--verify-golden", action="store_true", default=True, help="Verify golden_vector_chapter4 from contract")
-    parser.add_argument("--cli-sample-seeds", type=int, default=64, help="Number of seeds to also cross-check via external subprocess binaries when present")
+    parser.add_argument("--cli-sample-seeds", type=int, default=64, help="Number of seeds to cross-check via external subprocess binaries in simulation mode")
+    parser.add_argument("--require-lean-oracle", action="store_true", help="Require compiled Lean 4 loyalty-oracle binary and fail if absent")
+    parser.add_argument("--require-rust-oracle", action="store_true", help="Require compiled Rust core-oracle binary and fail if absent")
+    parser.add_argument("--require-postgresql", action="store_true", help="Require real PostgreSQL database (TEST_DATABASE_URL / --pg-dsn) and fail if absent")
+    parser.add_argument("--no-fallback", action="store_true", help="Disallow falling back to simulated in-process models for required engines")
+    parser.add_argument("--pg-dsn", type=str, default=None, help="PostgreSQL connection string (defaults to TEST_DATABASE_URL or DATABASE_URL)")
+    parser.add_argument("--evidence-out", type=str, default=None, help="Optional file path to write JSON verification evidence artifact")
     args = parser.parse_args(argv)
 
     start_ts = time.perf_counter()
     protocol_doc = json.loads(PROTOCOL_CONTRACT_PATH.read_text(encoding="utf-8"))
-    sql_engine = HorizonDbSqlEngine()
-    external_oracles = find_external_oracles()
 
-    # 1. Verify `golden_vector_chapter4` from `contracts/diff-trace-protocol.json`
-    if args.verify_golden:
-        golden_in = protocol_doc["golden_vector_chapter4"]["input"]
-        golden_exp = protocol_doc["golden_vector_chapter4"]["expected_output"]
+    # If --no-fallback is passed without specific --require-* flags, require all 3 real engines
+    req_lean = args.require_lean_oracle or args.no_fallback
+    req_rust = args.require_rust_oracle or args.no_fallback
+    req_pg = args.require_postgresql or args.no_fallback
+    strict_mode = req_lean or req_rust or req_pg or args.no_fallback
 
-        out_ref = evaluate_trace_reference(golden_in)
-        out_rust = evaluate_trace_rust_core_mirror(golden_in)
-        out_sql = sql_engine.evaluate_trace(golden_in)
+    real_engines_executed: Dict[str, Dict[str, Any]] = {}
+    simulated_engines_executed: Dict[str, Dict[str, Any]] = {}
+    skipped_engines: List[Dict[str, str]] = []
 
-        assert out_ref == golden_exp, f"Reference oracle mismatch on golden_vector_chapter4:\n{out_ref}\n!=\n{golden_exp}"
-        assert out_rust == golden_exp, "Rust core oracle mismatch on golden_vector_chapter4"
-        assert out_sql == golden_exp, "HorizonDB SQL engine mismatch on golden_vector_chapter4"
+    # Resolve Lean 4 real binary
+    lean_bin: Optional[Path] = None
+    lean_version: Optional[str] = None
+    if LEAN_ORACLE_BIN.exists() and os.access(LEAN_ORACLE_BIN, os.X_OK):
+        try:
+            lean_version = get_binary_version(LEAN_ORACLE_BIN)
+            lean_bin = LEAN_ORACLE_BIN
+        except Exception as exc:
+            if req_lean:
+                print(f"[FAIL] Required Lean 4 oracle binary failed --version check: {exc}", file=sys.stderr)
+                return 1
+            skipped_engines.append({"engine": "lean4-loyalty-oracle", "status": "SKIP", "reason": str(exc)})
+    else:
+        if req_lean:
+            print(
+                f"[FAIL] Required Lean 4 oracle binary missing or not executable: {LEAN_ORACLE_BIN}",
+                file=sys.stderr,
+            )
+            return 1
+        skipped_engines.append(
+            {
+                "engine": "lean4-loyalty-oracle",
+                "status": "SKIP",
+                "reason": f"Binary not found at {LEAN_ORACLE_BIN} (simulation mode)",
+            }
+        )
 
-        for name, bin_path in external_oracles:
-            ext_out = invoke_external_oracle(bin_path, golden_in)
-            assert ext_out == golden_exp, f"External binary {name} mismatch on golden_vector_chapter4"
+    # Resolve Rust real binary
+    rust_bin = find_rust_oracle_bin()
+    rust_version: Optional[str] = None
+    if rust_bin is not None:
+        try:
+            rust_version = get_binary_version(rust_bin)
+        except Exception as exc:
+            if req_rust:
+                print(f"[FAIL] Required Rust core-oracle binary failed --version check: {exc}", file=sys.stderr)
+                return 1
+            rust_bin = None
+            skipped_engines.append({"engine": "rust-core-oracle", "status": "SKIP", "reason": str(exc)})
+    else:
+        if req_rust:
+            print(
+                f"[FAIL] Required Rust core-oracle binary missing or not executable: {RUST_ORACLE_DEBUG_BIN}",
+                file=sys.stderr,
+            )
+            return 1
+        skipped_engines.append(
+            {
+                "engine": "rust-core-oracle",
+                "status": "SKIP",
+                "reason": "Binary not found in target/debug or target/release (simulation mode)",
+            }
+        )
 
-    # 2. Run 3-Way Differential Verification across `args.seeds` seeds
+    # Resolve Real PostgreSQL Engine
+    pg_dsn = args.pg_dsn or os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    pg_engine: Optional[PostgresSqlEngine] = None
+    if pg_dsn:
+        try:
+            pg_engine = PostgresSqlEngine(pg_dsn)
+        except Exception as exc:
+            if req_pg:
+                print(f"[FAIL] Required PostgreSQL engine initialization failed: {exc}", file=sys.stderr)
+                return 1
+            skipped_engines.append({"engine": "postgresql-sql-engine", "status": "SKIP", "reason": str(exc)})
+    else:
+        if req_pg:
+            print(
+                "[FAIL] --require-postgresql / --no-fallback requires a live PostgreSQL connection via "
+                "TEST_DATABASE_URL, DATABASE_URL, or --pg-dsn. SQLite fallback is prohibited.",
+                file=sys.stderr,
+            )
+            return 1
+        skipped_engines.append(
+            {
+                "engine": "postgresql-sql-engine",
+                "status": "SKIP",
+                "reason": "TEST_DATABASE_URL / --pg-dsn not set (simulation mode)",
+            }
+        )
+
     discrepancies = 0
     invariant_failures = 0
     coverage_stats = {
@@ -1462,70 +1750,199 @@ def main(argv: List[str] | None = None) -> int:
         "IDEMPOTENT_REPLAY": 0,
     }
 
-    sample_traces: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
-    sample_limit = min(args.seeds, args.cli_sample_seeds)
+    traces: List[Dict[str, Any]] = [generate_random_trace(seed) for seed in range(1, args.seeds + 1)]
 
-    for seed in range(1, args.seeds + 1):
-        trace_in = generate_random_trace(seed)
-        out_ref = evaluate_trace_reference(trace_in)
-        out_rust = evaluate_trace_rust_core_mirror(trace_in)
-        out_sql = sql_engine.evaluate_trace(trace_in)
+    # =========================================================================
+    # Mode A: Strict No-Fallback Mode (or when all required engines are real)
+    # =========================================================================
+    if args.no_fallback:
+        assert lean_bin is not None and rust_bin is not None and pg_engine is not None
 
-        if out_ref != out_rust or out_ref != out_sql:
-            discrepancies += 1
-            raise AssertionError(
-                f"3-Way Discrepancy detected at seed={seed}:\nRef={json.dumps(out_ref)}\nRust={json.dumps(out_rust)}\nSQL={json.dumps(out_sql)}"
-            )
+        if args.verify_golden:
+            golden_in = protocol_doc["golden_vector_chapter4"]["input"]
+            golden_exp = protocol_doc["golden_vector_chapter4"]["expected_output"]
 
-        if not all(out_ref["invariants"].values()):
-            invariant_failures += 1
-            raise AssertionError(f"Invariant violation at seed={seed}: {out_ref['invariants']}")
+            out_lean_g = invoke_external_oracle(lean_bin, golden_in)
+            out_rust_g = invoke_external_oracle(rust_bin, golden_in)
+            out_pg_g = pg_engine.evaluate_trace(golden_in)
 
-        if len(sample_traces) < sample_limit:
-            sample_traces.append((trace_in, out_ref))
+            assert out_lean_g == golden_exp, "Lean 4 binary mismatch on golden_vector_chapter4"
+            assert out_rust_g == golden_exp, "Rust core-oracle binary mismatch on golden_vector_chapter4"
+            assert out_pg_g == golden_exp, "PostgreSQL engine mismatch on golden_vector_chapter4"
 
-        prev_debt = 0
-        for st in out_ref["steps"]:
-            if st["idempotent_replay"]:
-                coverage_stats["IDEMPOTENT_REPLAY"] += 1
-            if st["error_code"] in coverage_stats:
-                coverage_stats[st["error_code"]] += 1
-            if st["review_debt_total"] > prev_debt:
-                coverage_stats["CLAWBACK_REVIEW_SHORTFALL"] += 1
-            prev_debt = st["review_debt_total"]
-            for d in st["deltas"]:
-                if d["reason"] in coverage_stats:
-                    coverage_stats[d["reason"]] += 1
+        lean_outputs = invoke_external_oracle_batch(lean_bin, traces)
+        rust_outputs = invoke_external_oracle_batch(rust_bin, traces)
+        pg_outputs = pg_engine.evaluate_batch(traces)
 
-    # 3. Cross-check sampled traces against external compiled CLI binaries (`loyalty-oracle` / `core-oracle`) when built
-    external_checked: Dict[str, int] = {}
-    for name, bin_path in external_oracles:
-        def _check_one(item: Tuple[Dict[str, Any], Dict[str, Any]]) -> bool:
-            t_in, expected = item
-            actual = invoke_external_oracle(bin_path, t_in)
-            if actual != expected:
-                raise AssertionError(f"External CLI {name} mismatch on seed {t_in['seed']}")
-            return True
+        for idx, trace_in in enumerate(traces):
+            seed = trace_in["seed"]
+            out_l = lean_outputs[idx]
+            out_r = rust_outputs[idx]
+            out_p = pg_outputs[idx]
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(_check_one, sample_traces))
-        external_checked[name] = len(results)
+            if out_l != out_r or out_l != out_p:
+                discrepancies += 1
+                raise AssertionError(
+                    f"Strict 3-Way Discrepancy detected at seed={seed}:\n"
+                    f"Lean4={json.dumps(out_l)}\nRust={json.dumps(out_r)}\nPostgreSQL={json.dumps(out_p)}"
+                )
+            if not all(out_l["invariants"].values()):
+                invariant_failures += 1
+                raise AssertionError(f"Invariant violation at seed={seed}: {out_l['invariants']}")
+            record_coverage_from_output(out_l, coverage_stats)
 
-    # Confirm every required scenario was exercised
-    for key, count in coverage_stats.items():
-        assert count > 0, f"Scenario {key} was not exercised across {args.seeds} seeds"
+        real_engines_executed["lean4-loyalty-oracle"] = {
+            "kind": "real_binary",
+            "binary": str(lean_bin.relative_to(REPO_ROOT)),
+            "version": lean_version,
+            "seeds_evaluated": args.seeds,
+            "golden_verified": args.verify_golden,
+        }
+        real_engines_executed["rust-core-oracle"] = {
+            "kind": "real_binary",
+            "binary": str(rust_bin.relative_to(REPO_ROOT)),
+            "version": rust_version,
+            "seeds_evaluated": args.seeds,
+            "golden_verified": args.verify_golden,
+        }
+        real_engines_executed["postgresql-sql-engine"] = {
+            "kind": "real_database",
+            "version": pg_engine.server_version,
+            "rls_role": "loyalty_app_role",
+            "seeds_evaluated": args.seeds,
+            "golden_verified": args.verify_golden,
+        }
 
+    # =========================================================================
+    # Mode B: Simulation Mode (with required or optional real-engine checks)
+    # =========================================================================
+    else:
+        sql_engine = HorizonDbSqlEngine()
+
+        if args.verify_golden:
+            golden_in = protocol_doc["golden_vector_chapter4"]["input"]
+            golden_exp = protocol_doc["golden_vector_chapter4"]["expected_output"]
+
+            out_ref = evaluate_trace_reference(golden_in)
+            out_rust = evaluate_trace_rust_core_mirror(golden_in)
+            out_sql = sql_engine.evaluate_trace(golden_in)
+
+            assert out_ref == golden_exp, f"Reference oracle mismatch on golden_vector_chapter4:\n{out_ref}\n!=\n{golden_exp}"
+            assert out_rust == golden_exp, "Rust core oracle mismatch on golden_vector_chapter4"
+            assert out_sql == golden_exp, "HorizonDB SQL simulation mismatch on golden_vector_chapter4"
+
+            if lean_bin is not None:
+                assert invoke_external_oracle(lean_bin, golden_in) == golden_exp, "Lean 4 binary mismatch on golden_vector_chapter4"
+            if rust_bin is not None:
+                assert invoke_external_oracle(rust_bin, golden_in) == golden_exp, "Rust binary mismatch on golden_vector_chapter4"
+            if pg_engine is not None:
+                assert pg_engine.evaluate_trace(golden_in) == golden_exp, "PostgreSQL engine mismatch on golden_vector_chapter4"
+
+        expected_outputs: List[Dict[str, Any]] = []
+        for trace_in in traces:
+            seed = trace_in["seed"]
+            out_ref = evaluate_trace_reference(trace_in)
+            out_rust = evaluate_trace_rust_core_mirror(trace_in)
+            out_sql = sql_engine.evaluate_trace(trace_in)
+
+            if out_ref != out_rust or out_ref != out_sql:
+                discrepancies += 1
+                raise AssertionError(
+                    f"3-Way Discrepancy detected at seed={seed}:\nRef={json.dumps(out_ref)}\nRust={json.dumps(out_rust)}\nSQL={json.dumps(out_sql)}"
+                )
+
+            if not all(out_ref["invariants"].values()):
+                invariant_failures += 1
+                raise AssertionError(f"Invariant violation at seed={seed}: {out_ref['invariants']}")
+
+            expected_outputs.append(out_ref)
+            record_coverage_from_output(out_ref, coverage_stats)
+
+        simulated_engines_executed["python-reference-model"] = {
+            "kind": "simulation",
+            "seeds_evaluated": args.seeds,
+        }
+        simulated_engines_executed["python-rust-mirror"] = {
+            "kind": "simulation",
+            "seeds_evaluated": args.seeds,
+        }
+        simulated_engines_executed["sqlite-relational-simulation"] = {
+            "kind": "simulation",
+            "seeds_evaluated": args.seeds,
+        }
+
+        if lean_bin is not None:
+            lean_limit = args.seeds if req_lean else min(args.seeds, args.cli_sample_seeds)
+            lean_outs = invoke_external_oracle_batch(lean_bin, traces[:lean_limit])
+            for idx, actual in enumerate(lean_outs):
+                if actual != expected_outputs[idx]:
+                    raise AssertionError(f"External CLI lean4-loyalty-oracle mismatch on seed {traces[idx]['seed']}")
+            real_engines_executed["lean4-loyalty-oracle"] = {
+                "kind": "real_binary",
+                "binary": str(lean_bin.relative_to(REPO_ROOT)),
+                "version": lean_version,
+                "seeds_evaluated": lean_limit,
+                "golden_verified": args.verify_golden,
+            }
+
+        if rust_bin is not None:
+            rust_limit = args.seeds if req_rust else min(args.seeds, args.cli_sample_seeds)
+            rust_outs = invoke_external_oracle_batch(rust_bin, traces[:rust_limit])
+            for idx, actual in enumerate(rust_outs):
+                if actual != expected_outputs[idx]:
+                    raise AssertionError(f"External CLI rust-core-oracle mismatch on seed {traces[idx]['seed']}")
+            real_engines_executed["rust-core-oracle"] = {
+                "kind": "real_binary",
+                "binary": str(rust_bin.relative_to(REPO_ROOT)),
+                "version": rust_version,
+                "seeds_evaluated": rust_limit,
+                "golden_verified": args.verify_golden,
+            }
+
+        if pg_engine is not None:
+            pg_limit = args.seeds if req_pg else min(args.seeds, args.cli_sample_seeds)
+            pg_outs = pg_engine.evaluate_batch(traces[:pg_limit])
+            for idx, actual in enumerate(pg_outs):
+                if actual != expected_outputs[idx]:
+                    raise AssertionError(f"Real PostgreSQL engine mismatch on seed {traces[idx]['seed']}")
+            real_engines_executed["postgresql-sql-engine"] = {
+                "kind": "real_database",
+                "version": pg_engine.server_version,
+                "rls_role": "loyalty_app_role",
+                "seeds_evaluated": pg_limit,
+                "golden_verified": args.verify_golden,
+            }
+
+    # Confirm every required scenario was exercised when evaluating >= 64 seeds
+    if args.seeds >= 64:
+        for key, count in coverage_stats.items():
+            assert count > 0, f"Scenario {key} was not exercised across {args.seeds} seeds"
+
+    external_checked = {
+        name: info["seeds_evaluated"] for name, info in real_engines_executed.items()
+    }
     elapsed = round(time.perf_counter() - start_ts, 3)
     summary = {
         "status": "PASS",
+        "commit_sha": get_git_commit_sha(),
+        "execution_mode": "strict_no_fallback" if args.no_fallback else ("hybrid_required" if strict_mode else "simulation"),
+        "no_fallback": bool(args.no_fallback),
         "seeds_evaluated": args.seeds,
         "golden_vector_chapter4_verified": args.verify_golden,
         "discrepancies": discrepancies,
         "invariant_failures": invariant_failures,
+        "real_engines_executed": real_engines_executed,
+        "simulated_engines_executed": simulated_engines_executed,
+        "skipped_engines": skipped_engines,
         "external_cli_binaries_verified": external_checked,
         "scenario_coverage_counts": coverage_stats,
         "elapsed_seconds": elapsed,
     }
+    if args.evidence_out:
+        out_path = Path(args.evidence_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
     print("[OK] 3-Way Differential Testing Harness Completed with Zero Discrepancies:")
     print(json.dumps(summary, indent=2))
     return 0

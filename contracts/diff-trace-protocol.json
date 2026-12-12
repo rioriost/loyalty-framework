@@ -10,8 +10,60 @@
     "lifo_partial_return": "A PartialReturn references ref_tx_id (a prior Redeem). It restores points in exact reverse order (LIFO) of the original Redeem's lot allocations, bounded by the remaining unreturned allocation of each lot. If cumulative returned points for ref_tx_id would exceed original redeemed points, reject with error_code = 'REFUND_EXCEEDS_SPENT'.",
     "post_expiration_partial_return": "During PartialReturn of amount x to a lot where tx_time >= lot.expires_at, emit two deltas in order: (+x, 'RETURN_RESTORE') and (-x, 'IMMEDIATE_EXPIRE'). The lot's remaining_points stays 0, expired_points increases by x, and available_balance at tx_time remains unchanged.",
     "clawback_accounting_identity": "A Clawback of target amount c against ref_tx_id (an Earn that created target_lot_id) first checks that cumulative clawback does not exceed initial_points (c <= lot.initial_points - lot.clawed_back_points; otherwise reject with error_code = 'CLAWBACK_EXCEEDS_EARNED'). Then it computes: (1) cancel_unused = min(c, lot.remaining_points), reducing lot.remaining_points by cancel_unused with delta (-cancel_unused, 'CLAWBACK_UNUSED'); (2) offset_expired = min(c - cancel_unused, lot.expired_points), reducing lot.expired_points by offset_expired with delta (0, 'CLAWBACK_EXPIRED_OFFSET'); (3) review_shortfall = c - cancel_unused - offset_expired, increasing wallet.review_debt_total by review_shortfall; and increments lot.clawed_back_points by c. Invariant: c == cancel_unused + offset_expired + review_shortfall.",
-    "idempotency": "If a command has the same idempotency_key as an earlier command in the trace, the state does not change, idempotent_replay = true, deltas = [], and the step returns the original status and error_code alongside the current state snapshot (wallet_seq, available_balance, review_debt_total, and lots).",
+    "idempotency": "If a command has the same idempotency_key as an earlier command in the trace, the state does not change, idempotent_replay = true, deltas = [], and the step returns the original status and error_code alongside the current state snapshot (wallet_seq, available_balance, review_debt_total, and lots). At the HTTP API boundary, reusing the same Idempotency-Key with a mutated command payload is rejected with HTTP 409 IDEMPOTENCY_CONFLICT.",
     "lots_output_sort_order": "In every step output, `lots` MUST be sorted by ASCII byte order of `lot_id` (lot_id ASC, SQL COLLATE \"C\") so JSON comparison across Lean 4, Rust, and DB is canonical."
+  },
+  "execution_authenticity_contract": {
+    "policy": "Never conflate agreement among simulated in-process models with cross-implementation verification. Strict CI mode MUST fail if any required real binary or PostgreSQL database is absent.",
+    "real_engines": [
+      {
+        "id": "lean4-loyalty-oracle",
+        "kind": "real_binary",
+        "binary_path": "formal/.lake/build/bin/loyalty-oracle",
+        "required_flag": "--require-lean-oracle"
+      },
+      {
+        "id": "rust-core-oracle",
+        "kind": "real_binary",
+        "binary_path": "target/debug/core-oracle",
+        "required_flag": "--require-rust-oracle"
+      },
+      {
+        "id": "postgresql-sql-engine",
+        "kind": "real_database",
+        "dsn_env": "TEST_DATABASE_URL",
+        "required_flag": "--require-postgresql"
+      }
+    ],
+    "simulated_engines": [
+      {
+        "id": "python-reference-model",
+        "kind": "simulation",
+        "purpose": "Fast local reference check; disallowed as substitute under --no-fallback"
+      },
+      {
+        "id": "python-rust-mirror",
+        "kind": "simulation",
+        "purpose": "Fast local mirror check; disallowed as substitute under --no-fallback"
+      },
+      {
+        "id": "sqlite-relational-simulation",
+        "kind": "simulation",
+        "purpose": "Fast local SQL simulation; never accepted as substitute for --require-postgresql"
+      }
+    ],
+    "evidence_report_required_fields": [
+      "status",
+      "commit_sha",
+      "execution_mode",
+      "no_fallback",
+      "seeds_evaluated",
+      "real_engines_executed",
+      "simulated_engines_executed",
+      "skipped_engines",
+      "discrepancies",
+      "invariant_failures"
+    ]
   },
   "golden_vector_chapter4": {
     "input": {

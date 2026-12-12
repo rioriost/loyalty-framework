@@ -50,8 +50,34 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-async function tryProxyToRustApi(rustApiUrl, req, pathname, search, bodyObj, routingHeaders) {
-  if (!rustApiUrl) return null;
+async function proxyToRustApi(
+  rustApiUrl,
+  req,
+  pathname,
+  search,
+  bodyObj,
+  routingHeaders,
+  timeoutMs = 10000,
+  idempotencyKey = null
+) {
+  const errHeaders = {
+    ...routingHeaders,
+    'X-BFF-Engine': 'rust-api-proxy-error'
+  };
+  if (!rustApiUrl) {
+    return {
+      ok: false,
+      statusCode: 502,
+      body: {
+        status: 'ERROR',
+        error_code: 'UPSTREAM_RUST_API_UNAVAILABLE',
+        retry_safe_with_same_idempotency_key: Boolean(idempotencyKey),
+        idempotency_key: idempotencyKey,
+        message: 'Upstream Rust API URL is not configured; fallback to in-memory JS demo engine is strictly disabled.'
+      },
+      headers: errHeaders
+    };
+  }
   const targetUrl = new URL(pathname + (search || ''), rustApiUrl);
   const forwardHeaders = {
     'Content-Type': 'application/json',
@@ -62,9 +88,9 @@ async function tryProxyToRustApi(rustApiUrl, req, pathname, search, bodyObj, rou
       forwardHeaders[k] = String(v);
     }
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
     const resp = await fetch(targetUrl, {
       method: req.method,
       headers: forwardHeaders,
@@ -80,6 +106,7 @@ async function tryProxyToRustApi(rustApiUrl, req, pathname, search, bodyObj, rou
       parsed = { raw: text };
     }
     return {
+      ok: true,
       statusCode: resp.status,
       body: parsed,
       headers: {
@@ -87,8 +114,40 @@ async function tryProxyToRustApi(rustApiUrl, req, pathname, search, bodyObj, rou
         'X-BFF-Engine': 'rust-api-proxy'
       }
     };
-  } catch {
-    return null;
+  } catch (err) {
+    clearTimeout(timer);
+    const isTimeout =
+      err?.name === 'AbortError' ||
+      err?.name === 'TimeoutError' ||
+      err?.code === 'ABORT_ERR';
+    if (isTimeout) {
+      return {
+        ok: false,
+        statusCode: 504,
+        body: {
+          status: 'ERROR',
+          error_code: 'UPSTREAM_OUTCOME_UNKNOWN',
+          retry_safe_with_same_idempotency_key: true,
+          idempotency_key: idempotencyKey,
+          message:
+            'Upstream Rust API timed out; transaction commit outcome is indeterminate. Retry safely with the same Idempotency-Key. In-memory JS fallback is strictly disabled.'
+        },
+        headers: errHeaders
+      };
+    }
+    return {
+      ok: false,
+      statusCode: 502,
+      body: {
+        status: 'ERROR',
+        error_code: 'UPSTREAM_RUST_API_UNAVAILABLE',
+        retry_safe_with_same_idempotency_key: true,
+        idempotency_key: idempotencyKey,
+        message:
+          'Upstream Rust API is unreachable; in-memory JS fallback is strictly disabled to preserve Single Source of Truth.'
+      },
+      headers: errHeaders
+    };
   }
 }
 
@@ -113,7 +172,12 @@ async function serveStaticFile(res, filePath, extraHeaders = {}) {
 
 export function createBffServer(options = {}) {
   const engine = options.engine || new LoyaltyContractEngine();
-  const rustApiUrl = options.rustApiUrl ?? process.env.RUST_API_URL ?? null;
+  const rustApiUrl = options.rustApiUrl !== undefined ? options.rustApiUrl : (process.env.RUST_API_URL ?? null);
+  const proxyTimeoutMs = Number(options.proxyTimeoutMs ?? process.env.BFF_PROXY_TIMEOUT_MS ?? 10000);
+  const bffMode =
+    options.mode ||
+    process.env.BFF_MODE ||
+    (options.alwaysProxyRust === true || Boolean(rustApiUrl) ? 'production' : 'demo');
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -139,7 +203,7 @@ export function createBffServer(options = {}) {
       const routing = engine.resolveTenantRouting(String(headerTenantId), headerIsolationMode ? String(headerIsolationMode) : null);
       const routingHeaders = {
         ...routing.headers,
-        'X-BFF-Engine': 'builtin-contract-engine'
+        'X-BFF-Engine': bffMode === 'production' ? 'rust-api-proxy' : 'demo-contract-engine'
       };
 
       // Health & Routing inspection endpoint
@@ -150,6 +214,8 @@ export function createBffServer(options = {}) {
           {
             status: 'OK',
             service: 'horizondb-loyalty-bff',
+            bff_mode: bffMode,
+            no_silent_fallback: true,
             active_tenant: routing.tenant.tenant_id,
             isolation_mode: routing.effectiveMode,
             routing_headers: routing.headers,
@@ -163,18 +229,20 @@ export function createBffServer(options = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/bff/rust-health') {
-        const proxied = await tryProxyToRustApi(
+        const proxied = await proxyToRustApi(
           rustApiUrl,
           req,
           '/healthz',
           '',
           {},
-          routing.headers
+          routing.headers,
+          proxyTimeoutMs,
+          null
         );
-        if (proxied) {
+        if (proxied.ok) {
           sendJson(res, proxied.statusCode, proxied.body, proxied.headers);
         } else {
-          sendJson(res, 503, { status: 'UNAVAILABLE', rust_api_url: rustApiUrl }, routingHeaders);
+          sendJson(res, 503, { status: 'UNAVAILABLE', rust_api_url: rustApiUrl, error: proxied.body }, proxied.headers);
         }
         return;
       }
@@ -232,32 +300,55 @@ export function createBffServer(options = {}) {
       // =======================================================================
       if (pathname.startsWith('/v1/')) {
         const reqBody = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJsonBody(req) : {};
-
-        // Proxy to RUST_API_URL when explicitly requested via header or on /v1/debug/run-trace
-        const shouldProxyRust =
-          pathname === '/v1/debug/run-trace' ||
-          req.headers['x-use-rust-proxy'] === 'true' ||
-          options.alwaysProxyRust === true;
-        if (shouldProxyRust) {
-          const proxied = await tryProxyToRustApi(
-            rustApiUrl,
-            req,
-            pathname,
-            parsedUrl.search,
-            reqBody,
-            routing.headers
-          );
-          if (proxied) {
-            sendJson(res, proxied.statusCode, proxied.body, proxied.headers);
-            return;
-          }
-        }
-
         const tenantId = routing.tenant.tenant_id;
         const idempotencyKey = req.headers['idempotency-key']
           ? String(req.headers['idempotency-key'])
           : reqBody.idempotency_key || null;
         const debugTxTime = req.headers['x-debug-tx-time'] ?? reqBody.tx_time ?? parsedUrl.searchParams.get('tx_time');
+
+        // Block demo state-reset / clock-tampering endpoints in production mode
+        if (
+          (pathname === '/v1/demo/reset' || pathname === '/v1/demo/advance-clock') &&
+          (bffMode === 'production' || options.alwaysProxyRust === true)
+        ) {
+          sendJson(
+            res,
+            403,
+            {
+              status: 'ERROR',
+              error_code: 'DEMO_ENDPOINT_DISABLED_IN_PRODUCTION',
+              message: 'Demo state manipulation endpoints (/v1/demo/*) are disabled in production BFF mode.'
+            },
+            {
+              ...routing.headers,
+              'X-BFF-Engine': 'rust-api-proxy-error'
+            }
+          );
+          return;
+        }
+
+        // Strict Rust API routing: NEVER fall back to in-memory JS demo engine on upstream failure or timeout!
+        const shouldProxyRust =
+          bffMode === 'production' ||
+          options.alwaysProxyRust === true ||
+          Boolean(rustApiUrl) ||
+          pathname === '/v1/debug/run-trace' ||
+          req.headers['x-use-rust-proxy'] === 'true';
+
+        if (shouldProxyRust) {
+          const proxied = await proxyToRustApi(
+            rustApiUrl,
+            req,
+            pathname,
+            parsedUrl.search,
+            reqBody,
+            routing.headers,
+            proxyTimeoutMs,
+            idempotencyKey
+          );
+          sendJson(res, proxied.statusCode, proxied.body, proxied.headers);
+          return;
+        }
 
         if (pathname === '/v1/earns' && req.method === 'POST') {
           const result = engine.earn(tenantId, {

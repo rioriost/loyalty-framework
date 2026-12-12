@@ -7,7 +7,7 @@ on:
 
 jobs:
   formal-lean4:
-    name: "SA-1: Lean 4 Proofs & Oracle Build"
+    name: "Phase 01a: Lean 4 Proofs & loyalty-oracle Binary"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,25 +15,132 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build Lean 4 specification and verify zero sorry
+      - name: Build Lean 4 specification, verify zero sorry/axiom, and check oracle version
         working-directory: formal
         run: |
           lake build
           ! grep -rnw "sorry" LoyaltySpec/
+          ! grep -rnw "axiom" LoyaltySpec/
+          ./.lake/build/bin/loyalty-oracle --version
+      - name: Upload Lean 4 loyalty-oracle binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean4-oracle-linux-x64
+          path: formal/.lake/build/bin/loyalty-oracle
+          if-no-files-found: error
 
-  rust-workspace:
-    name: "SA-3: Rust Core, API & Worker Tests"
+  rust-and-pg-integration:
+    name: "Phase 01b & 03: Rust Workspace + Real PostgreSQL 17 Integration & pgTAP"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: loyalty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_DSN: postgresql://postgres:postgres@localhost:5432/loyalty_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loyalty_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply PostgreSQL 17 migrations (001..005) and seed data
+        run: |
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/001_ledger.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/002_partitions.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/003_rls.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/004_pii_anon.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/005_pg_trace_oracle.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/seed/seed_tenants_and_members.sql
+      - name: Verify SQL contracts and real PostgreSQL 17 pgTAP suite
+        run: python3 db/tests/verify_db_contracts.py --require-postgresql --pg-dsn "$PG_DSN"
+      - name: Run cargo test across workspace against real PostgreSQL 17
+        run: cargo test --workspace -- --nocapture
+      - name: Build release binaries (core-oracle & loyalty-api)
+        run: |
+          cargo build --release --workspace
+          ./target/release/core-oracle --version
+      - name: Upload Rust release binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-binaries-linux-x64
+          path: |
+            target/release/core-oracle
+            target/release/loyalty-api
+          if-no-files-found: error
+
+  bff-and-e2e-fault-injection:
+    name: "Phase 02: Production BFF Fail-Fast Proxy & Fault-Injection E2E"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run cargo test across workspace
-        run: cargo test --workspace
+      - name: Run BFF fail-fast proxy, demo isolation, and 409 IDEMPOTENCY_CONFLICT E2E suite
+        run: node web/e2e/run_e2e_tests.mjs
 
-  diff-harness-10k:
-    name: "SA-6: 3-Way Differential Testing (Lean 4 vs Rust vs DB Engine)"
-    needs: [formal-lean4, rust-workspace]
+  diff-harness-and-property-strict:
+    name: "Phase 01c & 04: 3-Way Strict Differential (10k Seeds --no-fallback) + Mutation & TLA+"
+    needs: [formal-lean4, rust-and-pg-integration, bff-and-e2e-fault-injection]
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: loyalty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_DSN: postgresql://postgres:postgres@localhost:5432/loyalty_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loyalty_test
     steps:
       - uses: actions/checkout@v4
-      - name: Run 10,000-seed differential verification
-        run: python3 tests/diff-harness/run_diff_10k.py --seeds 10000
+      - name: Download Lean 4 loyalty-oracle binary
+        uses: actions/download-artifact@v4
+        with:
+          name: lean4-oracle-linux-x64
+          path: formal/.lake/build/bin
+      - name: Download Rust release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-binaries-linux-x64
+          path: target/release
+      - name: Set executable permissions and verify oracle versions
+        run: |
+          chmod +x formal/.lake/build/bin/loyalty-oracle target/release/core-oracle target/release/loyalty-api
+          ./formal/.lake/build/bin/loyalty-oracle --version
+          ./target/release/core-oracle --version
+      - name: Apply PostgreSQL 17 migrations (001..005) and seed data
+        run: |
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/001_ledger.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/002_partitions.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/003_rls.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/004_pii_anon.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/005_pg_trace_oracle.sql
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/seed/seed_tenants_and_members.sql
+      - name: Run 10,000-seed 3-Way Differential Harness (Lean 4 vs Rust vs PostgreSQL 17, --no-fallback)
+        run: |
+          python3 tests/diff-harness/run_diff_10k.py \
+            --seeds 10000 \
+            --no-fallback \
+            --pg-dsn "$PG_DSN"
+      - name: Run Phase 04 Property, Boundary, Mutation & TLA+ Model Checking Suite
+        run: |
+          python3 tests/property/run_property_and_mutation_suite.py --pg-dsn "$PG_DSN"
+      - name: Run Security Penetration & Concurrency Stress Suites
+        run: |
+          python3 tests/penetration/run_penetration_suite.py
+          python3 tests/load/run_concurrency_stress.py
+

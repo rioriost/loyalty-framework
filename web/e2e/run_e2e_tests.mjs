@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBffServer } from '../bff/server.mjs';
@@ -493,6 +494,131 @@ async function runE2ETests() {
 
     console.log(
       '[PASS] 6. Verified Grounded AI CS Draft (pg_diskann citations), 128-Shard Fabric Sim, and 60s HMAC QR Token'
+    );
+
+    // -------------------------------------------------------------------------
+    // 7. Verify Idempotency Conflict (409 IDEMPOTENCY_CONFLICT) &
+    //    Production BFF No-Silent-Fallback Fault Injection (DoD 3)
+    // -------------------------------------------------------------------------
+    // 7a. Reusing an existing Idempotency-Key ('cmd-3' from step 3) with mutated points must fail with 409 IDEMPOTENCY_CONFLICT
+    const idemConflictResp = await requestJson(baseUrl, '/v1/redemptions', {
+      method: 'POST',
+      headers: {
+        'X-Tenant-Id': restTenant,
+        'Idempotency-Key': 'cmd-3',
+        'X-Debug-Tx-Time': '770'
+      },
+      body: {
+        wallet_id: restWallet,
+        tx_id: 'tx-3-mutated',
+        points: 999
+      }
+    });
+    assert.equal(idemConflictResp.status, 409);
+    assert.equal(idemConflictResp.body.error_code, 'IDEMPOTENCY_CONFLICT');
+    assert.equal(idemConflictResp.body.idempotent_replay, false);
+
+    // 7b. Fault injection against Production BFF (when running local BFF test suite)
+    if (server) {
+      let faultBehavior = 'hang';
+      const mockUpstream = http.createServer((req, res) => {
+        if (faultBehavior === 'hang') {
+          // Intentionally do not respond so BFF proxy times out
+          return;
+        }
+        if (faultBehavior === 'http500') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ status: 'ERROR', error_code: 'INTERNAL_DB_FAILURE' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'OK' }));
+      });
+      await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+      const upstreamPort = mockUpstream.address().port;
+
+      const prodCreated = createBffServer({
+        mode: 'production',
+        rustApiUrl: `http://127.0.0.1:${upstreamPort}`,
+        proxyTimeoutMs: 120
+      });
+      const prodServer = prodCreated.server;
+      const prodEngine = prodCreated.engine;
+      await new Promise((resolve) => prodServer.listen(0, '127.0.0.1', resolve));
+      const prodBaseUrl = `http://127.0.0.1:${prodServer.address().port}`;
+
+      try {
+        const beforeWallet = prodEngine.getWalletView('tenant-retail-a', 'w-demo-01');
+        const beforeSeq = beforeWallet.wallet.wallet_seq;
+        const beforeBal = beforeWallet.wallet.available_balance;
+
+        // Case 1: Upstream hangs/times out -> 504 UPSTREAM_OUTCOME_UNKNOWN, zero JS ledger mutation
+        faultBehavior = 'hang';
+        const timeoutResp = await requestJson(prodBaseUrl, '/v1/earns', {
+          method: 'POST',
+          headers: {
+            'X-Tenant-Id': 'tenant-retail-a',
+            'Idempotency-Key': 'fault-timeout-key-01'
+          },
+          body: { wallet_id: 'w-demo-01', points: 777 }
+        });
+        assert.equal(timeoutResp.status, 504);
+        assert.equal(timeoutResp.body.error_code, 'UPSTREAM_OUTCOME_UNKNOWN');
+        assert.equal(timeoutResp.body.retry_safe_with_same_idempotency_key, true);
+        assert.equal(timeoutResp.body.idempotency_key, 'fault-timeout-key-01');
+        assert.equal(timeoutResp.headers.get('x-bff-engine'), 'rust-api-proxy-error');
+
+        // Case 2: Upstream returns HTTP 500 -> 500 passed through, zero JS ledger mutation
+        faultBehavior = 'http500';
+        const err500Resp = await requestJson(prodBaseUrl, '/v1/redemptions', {
+          method: 'POST',
+          headers: {
+            'X-Tenant-Id': 'tenant-retail-a',
+            'Idempotency-Key': 'fault-500-key-02'
+          },
+          body: { wallet_id: 'w-demo-01', points: 50 }
+        });
+        assert.equal(err500Resp.status, 500);
+        assert.equal(err500Resp.body.error_code, 'INTERNAL_DB_FAILURE');
+        assert.equal(err500Resp.headers.get('x-bff-engine'), 'rust-api-proxy');
+
+        // Case 3: Demo endpoints blocked in production mode -> 403 DEMO_ENDPOINT_DISABLED_IN_PRODUCTION
+        const demoBlockedResp = await requestJson(prodBaseUrl, '/v1/demo/reset', {
+          method: 'POST',
+          headers: { 'X-Tenant-Id': 'tenant-retail-a' },
+          body: { wallet_id: 'w-demo-01' }
+        });
+        assert.equal(demoBlockedResp.status, 403);
+        assert.equal(demoBlockedResp.body.error_code, 'DEMO_ENDPOINT_DISABLED_IN_PRODUCTION');
+
+        // Case 4: Close upstream server so connection is refused -> 502 UPSTREAM_RUST_API_UNAVAILABLE, zero JS ledger mutation
+        await new Promise((resolve) => mockUpstream.close(resolve));
+        const connRefusedResp = await requestJson(prodBaseUrl, '/v1/earns', {
+          method: 'POST',
+          headers: {
+            'X-Tenant-Id': 'tenant-retail-a',
+            'Idempotency-Key': 'fault-connrefused-key-03'
+          },
+          body: { wallet_id: 'w-demo-01', points: 888 }
+        });
+        assert.equal(connRefusedResp.status, 502);
+        assert.equal(connRefusedResp.body.error_code, 'UPSTREAM_RUST_API_UNAVAILABLE');
+        assert.equal(connRefusedResp.body.retry_safe_with_same_idempotency_key, true);
+        assert.equal(connRefusedResp.headers.get('x-bff-engine'), 'rust-api-proxy-error');
+
+        // Confirm JS demo engine state was NEVER mutated during any of the upstream failures
+        const afterWallet = prodEngine.getWalletView('tenant-retail-a', 'w-demo-01');
+        assert.equal(afterWallet.wallet.wallet_seq, beforeSeq, 'JS engine wallet_seq must not mutate in production proxy mode');
+        assert.equal(afterWallet.wallet.available_balance, beforeBal, 'JS engine available_balance must not mutate in production proxy mode');
+      } finally {
+        await new Promise((resolve) => prodServer.close(resolve));
+        if (mockUpstream.listening) {
+          await new Promise((resolve) => mockUpstream.close(resolve));
+        }
+      }
+    }
+    console.log(
+      '[PASS] 7. Verified 409 IDEMPOTENCY_CONFLICT and Production BFF No-Silent-Fallback Fault Injection (502/504/500/403)'
     );
     console.log('================================================================================');
     console.log(' ALL E2E TESTS AND ALL 5 LEAN 4 FORMAL INVARIANTS PASSED SUCCESSFULLY!');
