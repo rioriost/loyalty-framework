@@ -1,5 +1,6 @@
 # Loyalty Framework — Multi-Tenant Member Points & Loyalty SaaS Platform
 
+[![CI & 3-Way Differential Verification](https://github.com/rioriost/loyalty-framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rioriost/loyalty-framework/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0d4a46.svg)](./LICENSE)
 [![Formal Verification: Lean 4](https://img.shields.io/badge/Formal%20Proofs-Lean%204%20(0%20sorry)-1e6b52.svg)](./formal/LoyaltySpec/Theorems.lean)
 [![Database: Azure HorizonDB PG17](https://img.shields.io/badge/Database-Azure%20HorizonDB%20(PostgreSQL%2017)-2b7a78.svg)](./db/migrations/)
