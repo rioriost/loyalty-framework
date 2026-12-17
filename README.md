@@ -10,6 +10,8 @@
 
 Oracle Database（PL/SQLストアドプロシージャ）等で個別開発されてきたレガシーなポイントシステムを、**Azure HorizonDB（PostgreSQL 17互換）** 上へ安全に移行し、**Lean 4 形式証明によって会計・残高の不変条件（Invariants）が数理的に保証されたSaaS基盤**として展開できます。
 
+**実装・検証の範囲:** 本番モードは認証付き台帳APIと同一DBトランザクション内のOutbox保存を提供します。ポータルのサンプル、PII復号、AI、QR、FabricとOutbox配送はデモまたは設計段階です。Lean 4の証明対象は仕様モデルであり、実API・実クラウドの動作保証とは別です。HorizonDBへの本番リリース条件は[4.3節](#43-horizondb-リリースゲート)を参照してください。
+
 ![会員ポイントウォレット Webアプリ ＆ POS/EC取引シミュレータ](./docs/images/dashboard.webp)
 
 ---
@@ -99,8 +101,8 @@ Oracle Database（PL/SQLストアドプロシージャ）等で個別開発さ�
 |---|---|---|
 | **[`docs/loyalty-system-design.html`](./docs/loyalty-system-design.html)**<br>*(システム基本・詳細設計書)* | SaaS事業者、アーキテクト、セキュリティ監査担当 | **本フレームワークのマスター設計書（SVG図解・状態遷移表・一次資料リンク付き）**<br>• **[01 業務範囲と制度の設定](./docs/loyalty-system-design.html#scope)**: ポイント付与・FEFO利用・LIFO部分返品・失効・Clawbackの業務定義<br>• **[02 Azure・Microsoft Fabric構成とデータの責任](./docs/loyalty-system-design.html#architecture)**: Container Apps, HorizonDB, Service Bus, Key Vault, Confidential Ledger, Fabric OneLake の責務分担<br>• **[03 台帳とデータモデル](./docs/loyalty-system-design.html#ledger)**: 追記型台帳（`ledger_tx`, `point_lot`, `lot_entry`, `return_consumption_link`, `review_case`）とPII分離モデル<br>• **[04 期限別残高を取引で追う](./docs/loyalty-system-design.html#example)**: 7/01付与〜7/20 FEFO消費〜7/25部分返還〜8/01失効〜8/03期限後返還（`+40/-40`）の完全トレース表<br>• **[05 APIとトランザクション](./docs/loyalty-system-design.html#api)**: 冪等キー制御、ロック順序規約、Sub-walletスロット、エラー規約<br>• **[06 3層マルチテナントWeb UI設計とデモ](./docs/loyalty-system-design.html#ui)**: Control Plane / Tenant Admin / Member PWA の画面設計と60秒HMAC QR仕様<br>• **[07 テナント分離・可用性・運用](./docs/loyalty-system-design.html#ops)**: `DeploymentStamp`（デフォルト）と `SharedRls`（選択可）の比較、128パーティション、SLO/DR設計<br>• **[08 Oracleからの移行とAI支援](./docs/loyalty-system-design.html#migration)**: Oracleスキーマ変換、ロット残高突合、AI例外クラスタリング、AIガードレール<br>• **[09 Lean 4形式検証とリリース計画](./docs/loyalty-system-design.html#quality)**: 5大定理の証明構成と3-Way Differential Testing |
 | **[`docs/implementation-plan.html`](./docs/implementation-plan.html)**<br>*(並列サブエージェント実装計画書)* | 開発リード、コントリビュータ、AIエージェント | **契約駆動（Contract-First）による並列開発・品質ゲート設計書**<br>• **[01 並列化の設計原則](./docs/implementation-plan.html#h-strategy)**: `contracts/` を単一真実源（SSOT）とする疎結合開発<br>• **[02 サブエージェント編成と役割分担](./docs/implementation-plan.html#h-roster)**: SA-1（Lean 4）〜SA-6（CI/SecOps）の責務定義<br>• **[03 リポジトリ構造と排他的所有権マップ](./docs/implementation-plan.html#h-repo)**: コンフリクトゼロを保証するディレクトリ境界<br>• **[04 Wave別実行工程](./docs/implementation-plan.html#h-waves)** / **[05 トラック別重要実装仕様](./docs/implementation-plan.html#h-tracks)** / **[06 品質ゲート](./docs/implementation-plan.html#h-gates)** |
-| **[`docs/loyalty-framework-quality-plan.html`](./docs/loyalty-framework-quality-plan.html)**<br>*(品質改善実装計画＆Phase 01〜04検証証跡)* | 品質保証（QA）、SRE、形式検証エンジニア | **台帳の単一真実源と実装間差分検証の真正性を担保する品質改善計画＆完了報告**<br>• **Phase 01**: 実Lean 4バイナリ × 実Rustバイナリ × 実PostgreSQL 17による10,000 seed 厳密差分検証（`--no-fallback`）<br>• **Phase 02**: 本番Fail-Fast BFFプロキシ（`web/bff/server.mjs`）とスタンドアロンデモ（`web/bff/demo-server.mjs`）の完全分離・障害注入E2E<br>• **Phase 03**: 実PostgreSQL 17 `PostgresLedgerRepository`・同一wallet 16並列Redeem競合試験・実RLS強制・`409 IDEMPOTENCY_CONFLICT`<br>• **Phase 04**: 境界値Property検証・ドメインMutation試験（13/13 KILLED = 100%）・TLA+ Outbox lease/watermarkモデル検査 |
 | **[`docs/loyalty-demo-app.html`](./docs/loyalty-demo-app.html)**<br>*(スタンドアロン3層UIプロトタイプ)* | プリセールス、プロダクトマネージャー | サーバー起動なしでブラウザ単体で3層ポータル（SaaS事業者・テナント運営・会員アプリ）と第4章の取引シナリオを体験できる単一HTMLプロトタイプ。 |
+| **[`docs/loyalty-framework-quality-plan.html`](./docs/loyalty-framework-quality-plan.html)**<br>*(品質改善計画・検証証跡)* | QA、SRE、形式検証エンジニア | 10,000シードの仕様差分、実PostgreSQL上の認証・再起動・20並列競合、実ソース変異とTLCの検証。[4.3節](#43-horizondb-リリースゲート)に本番条件を記載。 |
 
 ---
 
@@ -112,7 +114,7 @@ Oracle Database（PL/SQLストアドプロシージャ）等で個別開発さ�
 |---|---|
 | **[`contracts/domain-schema.json`](./contracts/domain-schema.json)** | ドメインモデルのJSON Schema（`TenantIsolationMode`, `LedgerCommandRequest`, `LedgerCommandResponse`, `LotDelta`, `ReviewCase`, `WalletView` 等） |
 | **[`contracts/openapi-cp-v1.yaml`](./contracts/openapi-cp-v1.yaml)** | **SaaS Control Plane API (OpenAPI 3.1)**: テナント作成・分離モード指定（`DEPLOYMENT_STAMP` デフォルト / `SHARED_RLS` 選択可）、シャード健全性、Fabric OneLake同期メトリクス |
-| **[`contracts/openapi-loyalty-v1.yaml`](./contracts/openapi-loyalty-v1.yaml)** | **Loyalty Data Plane API (OpenAPI 3.1)**: ポイント獲得（`/v1/earns`）、FEFO利用（`/v1/redeems`）、部分返品・Clawback（`/v1/returns`）、手動調整（`/v1/adjustments`）、PII復号監査、AI CSドラフト、60秒ワンタイムQR発行 |
+| **[`contracts/openapi-loyalty-v1.yaml`](./contracts/openapi-loyalty-v1.yaml)** | **Loyalty Data Plane API (OpenAPI 3.1)**: ポイント獲得（`/v1/earns`）、FEFO利用（`/v1/redemptions`）、部分返品・Clawback（`/v1/returns`）、手動調整（`/v1/adjustments`）。PII・AI・QRの契約はデモのみ。 |
 | **[`contracts/sql-contract.sql`](./contracts/sql-contract.sql)** | HorizonDB / PostgreSQL 17 論理テーブル・カラム・制約の標準SQL契約 |
 | **[`contracts/diff-trace-protocol.json`](./contracts/diff-trace-protocol.json)** | Lean 4 オラクル・Rustエンジン・DBエンジン間で入出力と5大不変条件フラグを比較するための共通JSONトレース規約 |
 
@@ -123,7 +125,7 @@ Oracle Database（PL/SQLストアドプロシージャ）等で個別開発さ�
 | ディレクトリ / 主要ファイル | 技術スタック | 役割と実装ハイライト |
 |---|---|---|
 | **`formal/`**<br>├ [`LoyaltySpec/State.lean`](./formal/LoyaltySpec/State.lean)<br>├ [`LoyaltySpec/Theorems.lean`](./formal/LoyaltySpec/Theorems.lean)<br>├ [`Main.lean`](./formal/Main.lean)<br>└ [`tla/OutboxWorkerLease.tla`](./formal/tla/OutboxWorkerLease.tla) | **Lean 4** (`v4.15.0+`) / **TLA+** | **形式仕様・機械証明・実行可能オラクル・TLA+分散仕様**<br>• FEFO消費、LIFO部分返還、期限後即時失効相殺、Clawback負債計上、冪等キー衝突拒否の純粋関数仕様と定理証明（`sorry` ゼロ）<br>• `--version` / `--batch-jsonl` 対応の `loyalty-oracle` 実行バイナリと、Transactional Outbox / Worker Lease の TLA+ 形式仕様 |
-| **`crates/`**<br>├ [`loyalty-core/`](./crates/loyalty-core/src/lib.rs)<br>├ [`loyalty-api/`](./crates/loyalty-api/src/lib.rs)<br>├ [`loyalty-api/src/repository/`](./crates/loyalty-api/src/repository/mod.rs)<br>└ [`loyalty-worker/`](./crates/loyalty-worker/src/lib.rs) | **Rust** (`Edition 2021`, `Axum 0.8`, `Tokio`, `tokio-postgres`) | **コア台帳エンジン・REST APIサーバー・実PostgreSQL Repository・非同期ワーカー**<br>• `loyalty-core`: Lean 4仕様と1対1対応する決定論的台帳エンジン＆ `core-oracle` CLI<br>• `loyalty-api`: `PostgresLedgerRepository`（`SET LOCAL ROLE loyalty_app_role` + `app.tenant_id` + `SELECT ... FOR UPDATE`）、409 `IDEMPOTENCY_CONFLICT`、SoD認可、AEAD PII復号を備えたAxum HTTPサーバー<br>• `loyalty-worker`: `SKIP LOCKED` 期限切れスイープ、Outboxリレー、Fabric同期ワーカー |
+| **`crates/`**<br>├ [`loyalty-core/`](./crates/loyalty-core/src/lib.rs)<br>├ [`loyalty-api/`](./crates/loyalty-api/src/lib.rs)<br>├ [`loyalty-api/src/repository/`](./crates/loyalty-api/src/repository/mod.rs)<br>└ [`loyalty-worker/`](./crates/loyalty-worker/src/lib.rs) | **Rust** (`Edition 2021`, `Axum 0.8`, `Tokio`, `tokio-postgres`) | `loyalty-core`: 台帳モデルと `core-oracle` CLI。`loyalty-api`: 署名済みテナント認可、実PostgreSQLのRLS、冪等処理、台帳・Outbox永続化。`loyalty-worker`: インメモリのワーカーモデル。実DBからの配送は未実装。 |
 | **`db/`**<br>├ [`migrations/001_ledger.sql`](./db/migrations/001_ledger.sql)<br>├ [`migrations/002_partitions.sql`](./db/migrations/002_partitions.sql)<br>├ [`migrations/003_rls.sql`](./db/migrations/003_rls.sql)<br>├ [`migrations/004_pii_anon.sql`](./db/migrations/004_pii_anon.sql)<br>├ [`migrations/005_pg_trace_oracle.sql`](./db/migrations/005_pg_trace_oracle.sql)<br>└ [`tests/01_pgtap_rls_and_partitions.sql`](./db/tests/01_pgtap_rls_and_partitions.sql) | **PostgreSQL 17 / HorizonDB SQL** | **データベーススキーマ・パーティション・RLS・動的マスキング・実PL/pgSQL台帳オラクル**<br>• `001`: 追記型台帳（更新・削除禁止トリガー、非負CHECK制約、Sub-wallet 16スロット）<br>• `002`: `wallet_id` 128ハッシュパーティション × 月次レンジパーティション<br>• `003`: `SharedRls` テナント向け `FORCE ROW LEVEL SECURITY` ポリシー<br>• `004`: `member_pii` 分離と `PostgreSQL Anonymizer (anon)` マスキングルール<br>• `005`: 実PostgreSQL 17上で動作するPL/pgSQL台帳実行・差分トレース評価関数（`loyalty.exec_single_command_pg`, `loyalty.eval_trace_pg`） |
 | **`web/`**<br>├ [`bff/server.mjs`](./web/bff/server.mjs) & [`bff/demo-server.mjs`](./web/bff/demo-server.mjs)<br>├ [`control-plane/`](./web/control-plane/index.html)<br>├ [`tenant-admin/`](./web/tenant-admin/index.html)<br>├ [`member-app/`](./web/member-app/index.html)<br>└ [`e2e/run_e2e_tests.mjs`](./web/e2e/run_e2e_tests.mjs) | **Node.js (ESM) / Vanilla JS / HTML5 / SVG** | **3層マルチテナントWebポータル＆Fail-Fast本番BFF / 分離デモサーバー**<br>• `bff/server.mjs`: 本番用Fail-Fastプロキシ（Rust APIへの接続必須、障害時は `502`/`504` を返し代替台帳へ一切書き込まない）<br>• `bff/demo-server.mjs`: スタンドアロンUI評価・デモ専用のインメモリサーバー<br>• `member-app/`: ISO/IEC 18004 Version 4-L 2次元QRコードSVGエンコーダ＋Code-128 1次元バーコードSVG、Apple-inspired 5タブスマホUI、POS/EC取引シミュレータ |
 | **`infra/`**<br>├ [`main.bicep`](./infra/main.bicep) & [`bicep/`](./infra/bicep/main.bicep)<br>├ [`ai/005_ai_diskann.sql`](./infra/ai/005_ai_diskann.sql)<br>└ [`fabric/onelake-rls.sql`](./infra/fabric/onelake-rls.sql) | **Azure Bicep / `azd` / SQL** | **クラウドインフラ（IaC）・AI ベクトル検索・Microsoft Fabric連携**<br>• Azure Container Apps + HorizonDB + Key Vault + Application Insights の `azd` 構成<br>• `DeploymentStamp`（専用RG/Cluster）と `SharedRls` のBicepモジュール<br>• `pg_diskann` ベクトルインデックス定義と Fabric OneLake 引当金分析ビュー |
@@ -136,18 +138,30 @@ Oracle Database（PL/SQLストアドプロシージャ）等で個別開発さ�
 
 ### 4.1 3層Webポータル＆APIのローカル起動（Node.js 20+ / Rust）
 
-用途に応じて、**①本番構成（Rust API + Fail-Fast BFFプロキシ）** または **②スタンドアロンUIデモモード** を選択して起動できます。
+本番モードは、マイグレーション適用済みの PostgreSQL 17 とトークン発行元が必須です。`PG_DSN`（または `DATABASE_URL`）は Unix ソケットまたは `sslmode=require` の TCP 接続を指定します。DBログインには `loyalty_app_role` への `SET ROLE` 権限のみを付与し、DBオーナーやスーパーユーザーは使用しません。
 
 ```bash
-# 方法A: 本番構成（Rust台帳APIサーバー + 本番Fail-Fast BFFプロキシ）
-cargo run -p loyalty-api &
-LOYALTY_RUST_API_URL=http://127.0.0.1:8081 node web/bff/server.mjs
+# 新規DBに管理用接続 PG_ADMIN_DSN で適用
+(
+  set -e
+  for migration in db/migrations/*.sql; do
+    psql "$PG_ADMIN_DSN" -X -v ON_ERROR_STOP=1 -f "$migration"
+  done
+)
 
-# 方法B: スタンドアロンUIデモサーバー（外部プロセス不要・デモ専用インメモリ台帳）
-node web/bff/demo-server.mjs
+# 本番モード: PG_DSN、LOYALTY_AUTH_HS256_KEY、LOYALTY_AUTH_ISSUER、
+# LOYALTY_AUTH_AUDIENCE、TENANT_ID を事前に設定
+LOYALTY_API_BIND=127.0.0.1:8081 cargo run --locked -p loyalty-api
+# 別ターミナルで本番BFFを起動
+RUST_API_URL=http://127.0.0.1:8081 node web/bff/server.mjs
+
+# デモのみ: 上記とは別に起動。DB・発行元は不要
+PORT=8080 node web/bff/demo-server.mjs
 ```
 
-起動後、ブラウザで以下のURLにアクセスしてください：
+既定の `ISOLATION_MODE=DeploymentStamp` は設定した `TENANT_ID` に固定されます。`SharedRls` は署名済み `tenant_id` を利用し、`X-Tenant-Id` は省略可能です。不一致は拒否されます。トークンは HS256 で署名し、`iss`、`aud`、`exp`、`sub`、`tenant_id`、`roles` を含めます。署名鍵は32バイト以上で、発行元とAPIにのみ配布します。`loyalty.read` は読取、`loyalty.write` は取引、`loyalty.adjust` は署名済みの別担当者承認付き調整、`loyalty.review` は審査決裁用です。書き込み結果が不明な場合は同一 `Idempotency-Key` と同一ペイロードで再送します。保持期限切れのレシートはエラーになり、再実行されません。旧マイグレーションで欠けている台帳・Outboxは自動補完されません。既存DBは移行前に原本と照合してください。
+
+デモサーバーのポータルには以下のURLでアクセスできます（サンプルUIは本番JWTを発行しません）。
 - **ポータルランチャー**: `http://127.0.0.1:8080/`
 - **① SaaS事業者ポータル（Control Plane）**: `http://127.0.0.1:8080/control-plane/`
 - **② テナント運営ポータル（Tenant Admin）**: `http://127.0.0.1:8080/tenant-admin/`
@@ -159,33 +173,43 @@ node web/bff/demo-server.mjs
 # 1. BFF本番Fail-Fast障害注入（502/504/409）＆ デモ分離E2Eテストスイート
 node web/e2e/run_e2e_tests.mjs
 
-# 2. Rust ワークスペース全体の単体・実PostgreSQL 17統合テスト（16並列Redeem競合・実RLS・冪等性）
-cargo test --workspace
+# 2. Rust単体・DB統合、実HTTPでの再起動確認（使い捨ての PostgreSQL 17 を使用）
+# SQLマイグレーションと db/seed/seed_tenants_and_members.sql を適用しておく
+TEST_DATABASE_URL="$PG_ADMIN_DSN" cargo test --locked --workspace
+cargo build --release --locked --workspace
+LEDGER_E2E_API_BINARY=./target/release/loyalty-api LEDGER_E2E_PG_DSN="$PG_DSN" \
+  node web/e2e/run_e2e_tests.mjs
 
 # 3. Lean 4 形式仕様のビルドと「sorry ゼロ」証明検証（要 Lean 4 / elan）
 cd formal && lake build && ! grep -rnw "sorry" LoyaltySpec/ && cd ..
 
-# 4. 実Lean 4オラクル × 実Rustオラクル × 実PostgreSQL 17 の厳密3方向差分検証（模擬フォールバック禁止）
-python3 tests/diff-harness/run_diff_10k.py --seeds 10000 \
-  --require-lean-oracle --require-rust-oracle --require-postgresql --no-fallback
+# 4. モデル差分（Lean CLI × Rust CLI × PostgreSQL SQL関数、本番HTTPとは別）
+# setup_trace_oracle.sql は使い捨ての検証用DBでのみ適用
+psql "$PG_ADMIN_DSN" -X -v ON_ERROR_STOP=1 -f db/tests/setup_trace_oracle.sql
+python3 tests/diff-harness/run_diff_10k.py --seeds 10000 --no-fallback --pg-dsn "$PG_ADMIN_DSN"
 
-# 5. 境界値Property検査・ドメインMutationテスト（100% Kill）・TLA+モデル検査
-python3 tests/property/run_property_and_mutation_suite.py
+# 5. 境界値、実Rustソース変異、TLCによる有限状態の安全性検査（JARはCIと同じもの）
+python3 tests/property/run_property_and_mutation_suite.py --pg-dsn "$PG_ADMIN_DSN" --tlc-jar "$TLC_JAR"
 
-# 6. 実PostgreSQL 17 pgTAPテスト・ペネトレーションテスト・並行性ストレステスト
-python3 db/tests/verify_db_contracts.py --require-postgresql
-python3 tests/penetration/run_penetration_suite.py
-python3 tests/load/run_concurrency_stress.py
+# 6. PostgreSQLサーバー側に pgTAP をインストールした上で実行
+python3 db/tests/verify_db_contracts.py --require-postgresql --pg-dsn "$PG_ADMIN_DSN"
 ```
 
-### 4.3 Azure Container Apps + HorizonDB へのデプロイ（`azd`）
+### 4.3 HorizonDB リリースゲート
 
-本リポジトリは `azure.yaml` と `infra/main.bicep` を備えており、Azure Developer CLI (`azd`) でワンコマンド展開できます。
+`azure.yaml` と Bicep はデプロイのひな型です。実環境のDB接続、トークン発行元・鍵、テナント設定、Outbox配送先とワーカーが必要です。現状のワーカーは `LOYALTY_WORKER_MODE=demo` を明示した場合のみインメモリで稼働します。ローカルCIの成功はリリース承認になりません。
 
 ```bash
-# Azureへのリソースプロビジョニングとコンテナデプロイ
-azd up
+# 本番相当のデータ量（設計上は1スタンプ100万ウォレット）を持つ専用検証環境で実施
+# LEDGER_BASE_URL、LEDGER_BEARER_TOKEN を設定。呼び出しは実データを書き込む
+LOAD_RUN_ID=release-001-hot k6 run tests/load/k6_hot_wallet_20x.js
+LOAD_RUN_ID=release-001 k6 run tests/load/k6_stamp_300tps.js
+# 300 cmd/s × 900秒、同じテナント・実行IDの全Outboxイベントの配送を確認
+psql "$PG_DSN" -X -v tenant_id="$LOAD_TENANT_ID" -v load_run_id=release-001 \
+  -v expected_writes=270000 -f tests/load/verify_outbox_slo.sql
 ```
+
+負荷試験は書き込み成功数・欠落・操作別p95/p99を判定します。Outbox検証は配送漏れ、60秒超の到達、古い未送信を不合格とします。SQLiteシミュレーションは性能証跡に使いません。HorizonDBの実負荷と配送、PITR復旧後の再送・照合、Oracle原本とのロット残高突合は、対象環境で別途検証が必要です。
 
 ---
 

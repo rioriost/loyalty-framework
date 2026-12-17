@@ -1457,6 +1457,14 @@ def get_git_commit_sha() -> str:
     except Exception:
         return "unknown"
 
+def get_worktree_dirty() -> Optional[bool]:
+    try:
+        return bool(subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=REPO_ROOT, text=True, timeout=5
+        ).strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+
 
 def find_psql_binary() -> Optional[str]:
     found = shutil.which("psql")
@@ -1477,7 +1485,7 @@ class PostgresSqlEngine:
     """
     Real PostgreSQL 17 Adapter for Differential Verification.
     Applies production migrations (001..005) and evaluates traces inside real
-    PostgreSQL transactions under `loyalty_app_role` with `FORCE ROW LEVEL SECURITY`
+    PostgreSQL transactions under `loyalty_oracle_test_role` with `FORCE ROW LEVEL SECURITY`
     (`SET LOCAL app.tenant_id`), `chk_lot_conservation`, and `lot_id TEXT COLLATE "C"`.
     Never falls back to SQLite.
     """
@@ -1514,6 +1522,9 @@ class PostgresSqlEngine:
         ver = self._run_psql("SELECT version();").strip()
         if "PostgreSQL" not in ver:
             raise RuntimeError(f"Connected database is not PostgreSQL: {ver}")
+        major = int(self._run_psql("SHOW server_version_num;").strip()) // 10000
+        if major != 17:
+            raise RuntimeError(f"Strict differential comparison requires PostgreSQL 17, got: {ver}")
 
         has_fn = self._run_psql(
             "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
@@ -1552,7 +1563,7 @@ class PostgresSqlEngine:
 
     def evaluate_trace(self, trace_input: Dict[str, Any]) -> Dict[str, Any]:
         raw = json.dumps(trace_input)
-        sql = f"BEGIN;\nSET LOCAL ROLE loyalty_app_role;\nSELECT loyalty.eval_trace_pg($trace${raw}$trace$::jsonb)::text;\nCOMMIT;\n"
+        sql = f"BEGIN;\nSET LOCAL ROLE loyalty_oracle_test_role;\nSELECT loyalty.eval_trace_pg($trace${raw}$trace$::jsonb)::text;\nCOMMIT;\n"
         out = self._run_psql(sql).strip()
         lines = [line.strip() for line in out.splitlines() if line.strip().startswith("{")]
         if not lines:
@@ -1573,7 +1584,7 @@ class PostgresSqlEngine:
             for i in range(0, len(chunk), tx_batch_size):
                 sub = chunk[i : i + tx_batch_size]
                 stmts.append("BEGIN;")
-                stmts.append("SET LOCAL ROLE loyalty_app_role;")
+                stmts.append("SET LOCAL ROLE loyalty_oracle_test_role;")
                 for t_in in sub:
                     raw = json.dumps(t_in)
                     stmts.append(f"SELECT loyalty.eval_trace_pg($trace${raw}$trace$::jsonb)::text;")
@@ -1638,6 +1649,8 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--pg-dsn", type=str, default=None, help="PostgreSQL connection string (defaults to TEST_DATABASE_URL or DATABASE_URL)")
     parser.add_argument("--evidence-out", type=str, default=None, help="Optional file path to write JSON verification evidence artifact")
     args = parser.parse_args(argv)
+    if args.seeds < 1 or args.cli_sample_seeds < 0:
+        parser.error("--seeds must be positive and --cli-sample-seeds must be nonnegative")
 
     start_ts = time.perf_counter()
     protocol_doc = json.loads(PROTOCOL_CONTRACT_PATH.read_text(encoding="utf-8"))
@@ -1808,7 +1821,7 @@ def main(argv: List[str] | None = None) -> int:
         real_engines_executed["postgresql-sql-engine"] = {
             "kind": "real_database",
             "version": pg_engine.server_version,
-            "rls_role": "loyalty_app_role",
+            "rls_role": "loyalty_oracle_test_role",
             "seeds_evaluated": args.seeds,
             "golden_verified": args.verify_golden,
         }
@@ -1908,7 +1921,7 @@ def main(argv: List[str] | None = None) -> int:
             real_engines_executed["postgresql-sql-engine"] = {
                 "kind": "real_database",
                 "version": pg_engine.server_version,
-                "rls_role": "loyalty_app_role",
+                "rls_role": "loyalty_oracle_test_role",
                 "seeds_evaluated": pg_limit,
                 "golden_verified": args.verify_golden,
             }
@@ -1925,6 +1938,7 @@ def main(argv: List[str] | None = None) -> int:
     summary = {
         "status": "PASS",
         "commit_sha": get_git_commit_sha(),
+        "worktree_dirty": get_worktree_dirty(),
         "execution_mode": "strict_no_fallback" if args.no_fallback else ("hybrid_required" if strict_mode else "simulation"),
         "no_fallback": bool(args.no_fallback),
         "seeds_evaluated": args.seeds,

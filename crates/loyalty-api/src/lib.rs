@@ -13,18 +13,26 @@ use loyalty_core::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
 
 pub mod repository;
 pub use repository::{PostgresLedgerRepository, RlsLiveVerificationReport};
+mod auth;
+pub use auth::ProductionAuth;
+use repository::AdjustmentAudit;
 
 #[derive(Debug, Error)]
 pub enum ApiError {
     #[error("Missing or invalid tenant context (RLS fail-closed)")]
     MissingTenantContext,
-    #[error("Cross-tenant access denied by RLS / Stamp boundary: session={session}, target={target}")]
+    #[error(
+        "Cross-tenant access denied by RLS / Stamp boundary: session={session}, target={target}"
+    )]
     CrossTenantAccessDenied { session: String, target: String },
     #[error("Segregation of duties violation: X-Actor-Id and X-Approver-Id must be distinct non-empty principals")]
     SegregationOfDutiesViolation,
@@ -36,6 +44,16 @@ pub enum ApiError {
     Conflict(String),
     #[error("Resource not found: {0}")]
     NotFound(String),
+    #[error("A valid bearer token is required")]
+    Unauthorized,
+    #[error("The authenticated principal is not authorized for this request")]
+    Forbidden,
+    #[error("{0}")]
+    LedgerConflict(&'static str),
+    #[error("The ledger is unavailable")]
+    DatabaseUnavailable,
+    #[error("The commit outcome is unknown; retry with the original Idempotency-Key")]
+    DatabaseOutcomeUnknown,
 }
 
 impl IntoResponse for ApiError {
@@ -52,6 +70,15 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(_) => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
             ApiError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             ApiError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+            ApiError::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+            ApiError::LedgerConflict(code) => (StatusCode::CONFLICT, *code),
+            ApiError::DatabaseUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "LEDGER_UNAVAILABLE")
+            }
+            ApiError::DatabaseOutcomeUnknown => {
+                (StatusCode::SERVICE_UNAVAILABLE, "LEDGER_OUTCOME_UNKNOWN")
+            }
         };
         let body = serde_json::json!({
             "status": "ERROR",
@@ -307,9 +334,13 @@ impl TenantTx {
                 .unwrap_or(IsolationMode::DeploymentStamp)
         };
 
-        let store = match resolved_mode {
-            IsolationMode::DeploymentStamp => state.get_or_create_stamp_store(&tenant_id).await,
-            IsolationMode::SharedRls => state.get_or_create_shared_rls_store(&tenant_id).await,
+        let store = if state.production {
+            Arc::default()
+        } else {
+            match resolved_mode {
+                IsolationMode::DeploymentStamp => state.get_or_create_stamp_store(&tenant_id).await,
+                IsolationMode::SharedRls => state.get_or_create_shared_rls_store(&tenant_id).await,
+            }
         };
 
         Ok(Self {
@@ -344,9 +375,9 @@ impl TenantTx {
         }
         let mut write_map = self.store.wallets.write().await;
         Arc::clone(
-            write_map
-                .entry(wallet_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(WalletState::new(&self.tenant_id, wallet_id)))),
+            write_map.entry(wallet_id.to_string()).or_insert_with(|| {
+                Arc::new(Mutex::new(WalletState::new(&self.tenant_id, wallet_id)))
+            }),
         )
     }
 }
@@ -358,6 +389,7 @@ pub struct AppState {
     pub shared_rls_stores: Arc<RwLock<HashMap<String, Arc<TenantStore>>>>,
     pub confidential_ledger: Arc<Mutex<Vec<ConfidentialLedgerEntry>>>,
     pub pg_repo: Option<Arc<PostgresLedgerRepository>>,
+    production: bool,
 }
 
 impl Default for AppState {
@@ -407,24 +439,33 @@ impl AppState {
             }
         }
 
-        let pg_repo = std::env::var("PG_DSN")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|dsn| Arc::new(PostgresLedgerRepository::new(dsn)));
-
         Self {
             tenant_registry: Arc::new(RwLock::new(registry)),
             stamp_stores: Arc::new(RwLock::new(stamp_map)),
             shared_rls_stores: Arc::new(RwLock::new(rls_map)),
             confidential_ledger: Arc::new(Mutex::new(Vec::new())),
-            pg_repo,
+            pg_repo: None,
+            production: false,
         }
     }
 
-    pub fn with_postgres(dsn: impl Into<String>) -> Self {
+    fn production(repo: PostgresLedgerRepository) -> Self {
+        Self {
+            tenant_registry: Arc::default(),
+            stamp_stores: Arc::default(),
+            shared_rls_stores: Arc::default(),
+            confidential_ledger: Arc::default(),
+            pg_repo: Some(Arc::new(repo)),
+            production: true,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_postgres(dsn: &str) -> Self {
         let mut state = Self::new();
-        state.pg_repo = Some(Arc::new(PostgresLedgerRepository::new(dsn)));
+        state.pg_repo = Some(Arc::new(
+            PostgresLedgerRepository::new(dsn).expect("Invalid test DB config"),
+        ));
         state
     }
 
@@ -507,10 +548,20 @@ fn extract_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn extract_tx_time(headers: &HeaderMap) -> i64 {
-    extract_header(headers, "X-Debug-Tx-Time")
+fn extract_tx_time(state: &AppState, headers: &HeaderMap) -> Result<i64, ApiError> {
+    if state.production {
+        return SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+            .ok_or_else(|| {
+                eprintln!("System clock outside the supported epoch range");
+                ApiError::DatabaseUnavailable
+            });
+    }
+    Ok(extract_header(headers, "X-Debug-Tx-Time")
         .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(1_700_000_000)
+        .unwrap_or(1_700_000_000))
 }
 
 fn extract_isolation_mode(headers: &HeaderMap) -> Option<IsolationMode> {
@@ -521,11 +572,18 @@ fn extract_isolation_mode(headers: &HeaderMap) -> Option<IsolationMode> {
     }
 }
 
-fn extract_idempotency_key(headers: &HeaderMap, fallback_tx_id: &str) -> String {
-    extract_header(headers, "Idempotency-Key")
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("auto-idem-{fallback_tx_id}"))
+fn extract_idempotency_key(
+    state: &AppState,
+    headers: &HeaderMap,
+    fallback_tx_id: &str,
+) -> Result<String, ApiError> {
+    match extract_header(headers, "Idempotency-Key").filter(|s| !s.trim().is_empty()) {
+        Some(value) if value.len() <= 256 => Ok(value.to_string()),
+        None if !state.production => Ok(format!("auto-idem-{fallback_tx_id}")),
+        _ => Err(ApiError::BadRequest(
+            "A nonempty Idempotency-Key of at most 256 bytes is required".into(),
+        )),
+    }
 }
 
 // =============================================================================
@@ -664,34 +722,13 @@ async fn execute_wallet_command(
     tx: &TenantTx,
     wallet_id: &str,
     cmd: TraceCommand,
+    audit: Option<AdjustmentAudit<'_>>,
 ) -> Result<(LedgerCommandResponse, Option<TransactionRecord>), ApiError> {
     if let Some(pg_repo) = &tx.pg_repo {
-        // Execute directly on PostgreSQL 17 first so `SELECT ... FOR UPDATE` on `loyalty.wallet`
-        // serializes concurrent writers at the database row level under `SET LOCAL ROLE loyalty_app_role`
-        // and `SET LOCAL app.tenant_id`.
-        let pg_step_out = pg_repo
-            .execute_command(&tx.tenant_id, wallet_id, &cmd)
+        let posted = pg_repo
+            .execute_command(&tx.tenant_id, wallet_id, &cmd, audit)
             .await?;
-
-        let wallet_mutex = tx.lock_wallet(wallet_id).await;
-        let mut wallet = wallet_mutex.lock().await;
-        let new_tx = if pg_step_out.status == "OK" && !pg_step_out.idempotent_replay {
-            let prev_tx_len = wallet.transactions.len();
-            let _ = wallet.execute_trace_command(&cmd);
-            wallet.available_balance = pg_step_out.available_balance;
-            wallet.review_debt_total = pg_step_out.review_debt_total;
-            wallet.wallet_seq = pg_step_out.wallet_seq;
-            wallet.outbox_watermark_seq = pg_step_out.wallet_seq;
-            if wallet.transactions.len() > prev_tx_len {
-                wallet.transactions.last().cloned()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let resp = step_to_response(wallet_id, pg_step_out);
-        return Ok((resp, new_tx));
+        return Ok((step_to_response(wallet_id, posted.step), posted.transaction));
     }
 
     let wallet_mutex = tx.lock_wallet(wallet_id).await;
@@ -715,8 +752,8 @@ async fn post_earns(
     let tenant_hdr = extract_header(&headers, "X-Tenant-Id");
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
-    let tx_time = extract_tx_time(&headers);
-    let idem_key = extract_idempotency_key(&headers, &req.tx_id);
+    let tx_time = extract_tx_time(&state, &headers)?;
+    let idem_key = extract_idempotency_key(&state, &headers, &req.tx_id)?;
 
     let cmd = TraceCommand {
         step: 1,
@@ -732,8 +769,8 @@ async fn post_earns(
         campaign_id: req.campaign_id,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
-    if let Some(rec) = new_tx {
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd, None).await?;
+    if let Some(rec) = new_tx.filter(|_| tx.pg_repo.is_none()) {
         tx.store
             .tx_index
             .write()
@@ -756,8 +793,8 @@ async fn post_redemptions(
     let tenant_hdr = extract_header(&headers, "X-Tenant-Id");
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
-    let tx_time = extract_tx_time(&headers);
-    let idem_key = extract_idempotency_key(&headers, &req.tx_id);
+    let tx_time = extract_tx_time(&state, &headers)?;
+    let idem_key = extract_idempotency_key(&state, &headers, &req.tx_id)?;
 
     let cmd = TraceCommand {
         step: 1,
@@ -773,8 +810,8 @@ async fn post_redemptions(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
-    if let Some(rec) = new_tx {
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd, None).await?;
+    if let Some(rec) = new_tx.filter(|_| tx.pg_repo.is_none()) {
         tx.store
             .tx_index
             .write()
@@ -798,13 +835,14 @@ async fn post_returns(
     let tenant_hdr = extract_header(&headers, "X-Tenant-Id");
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
-    let tx_time = extract_tx_time(&headers);
-    let idem_key = extract_idempotency_key(&headers, &req.tx_id);
+    let tx_time = extract_tx_time(&state, &headers)?;
+    let idem_key = extract_idempotency_key(&state, &headers, &req.tx_id)?;
 
-    let kind = if req.mode.eq_ignore_ascii_case("CLAWBACK") {
-        TraceCommandKind::Clawback
-    } else {
-        TraceCommandKind::PartialReturn
+    let kind = match req.mode.to_ascii_uppercase().as_str() {
+        "CLAWBACK" => TraceCommandKind::Clawback,
+        "PARTIAL_RETURN" => TraceCommandKind::PartialReturn,
+        _ if !state.production => TraceCommandKind::PartialReturn,
+        _ => return Err(ApiError::BadRequest("Invalid return mode".into())),
     };
 
     let cmd = TraceCommand {
@@ -821,8 +859,8 @@ async fn post_returns(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
-    if let Some(rec) = new_tx {
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd, None).await?;
+    if let Some(rec) = new_tx.filter(|_| tx.pg_repo.is_none()) {
         if rec.review_shortfall > 0 {
             let case_id = format!("REV-{}", rec.tx_id);
             let review = ReviewCase {
@@ -878,8 +916,14 @@ async fn post_adjustments(
         return Err(ApiError::SegregationOfDutiesViolation);
     }
 
-    let tx_time = extract_tx_time(&headers);
-    let idem_key = extract_idempotency_key(&headers, &req.tx_id);
+    if state.production
+        && extract_header(&headers, "X-Approved-Adjustment")
+            != Some(&auth::adjustment_digest(&req)?)
+    {
+        return Err(ApiError::SegregationOfDutiesViolation);
+    }
+    let tx_time = extract_tx_time(&state, &headers)?;
+    let idem_key = extract_idempotency_key(&state, &headers, &req.tx_id)?;
 
     let cmd = TraceCommand {
         step: 1,
@@ -895,8 +939,13 @@ async fn post_adjustments(
         campaign_id: None,
     };
 
-    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd).await?;
-    let ledger_proof = if let Some(mut rec) = new_tx {
+    let audit = AdjustmentAudit {
+        actor_id,
+        approver_id,
+        adjustment_reason: &req.reason,
+    };
+    let (resp, new_tx) = execute_wallet_command(&tx, &req.wallet_id, cmd, Some(audit)).await?;
+    let ledger_proof = if let Some(mut rec) = new_tx.filter(|_| tx.pg_repo.is_none()) {
         rec.actor_id = Some(actor_id.to_string());
         rec.approver_id = Some(approver_id.to_string());
         tx.store
@@ -951,14 +1000,34 @@ async fn get_wallet(
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
 
-    let wallet_mutex = tx.lock_wallet(&wallet_id).await;
-    let wallet = wallet_mutex.lock().await;
-    tx.enforce_row_tenant(&wallet.tenant_id)?;
-
-    let lots = wallet.sorted_lot_snapshots();
+    let as_of = extract_tx_time(&state, &headers)?;
+    let (mut summary, lots, recent_transactions) = if let Some(repo) = &tx.pg_repo {
+        let snapshot = repo.wallet(&tx.tenant_id, &wallet_id).await?;
+        (snapshot.summary, snapshot.lots, snapshot.transactions)
+    } else {
+        let wallet_mutex = tx.lock_wallet(&wallet_id).await;
+        let wallet = wallet_mutex.lock().await;
+        tx.enforce_row_tenant(&wallet.tenant_id)?;
+        (
+            WalletSummaryDto {
+                tenant_id: wallet.tenant_id.clone(),
+                wallet_id: wallet.wallet_id.clone(),
+                program_id: wallet.program_id.clone(),
+                member_pseudo_id: wallet.member_pseudo_id.clone(),
+                tier_code: wallet.tier_code.clone(),
+                available_balance: wallet.available_balance,
+                pending_balance: wallet.pending_balance,
+                review_debt_total: wallet.review_debt_total,
+                wallet_seq: wallet.wallet_seq,
+                outbox_watermark_seq: wallet.outbox_watermark_seq,
+            },
+            wallet.sorted_lot_snapshots(),
+            wallet.transactions.clone(),
+        )
+    };
     let mut fefo_lots: Vec<LotSnapshot> = lots
         .iter()
-        .filter(|l| l.remaining_points > 0)
+        .filter(|l| l.remaining_points > 0 && (!state.production || l.expires_at > as_of))
         .cloned()
         .collect();
     fefo_lots.sort_by(|a, b| {
@@ -974,33 +1043,27 @@ async fn get_wallet(
         entry.0 += lot.remaining_points;
         entry.1 += 1;
     }
+    if state.production {
+        summary.available_balance = fefo_lots.iter().map(|lot| lot.remaining_points).sum();
+    }
     let expiration_buckets: Vec<ExpirationBucketDto> = bucket_map
         .into_iter()
-        .map(|(expires_at, (total_remaining_points, lot_count))| ExpirationBucketDto {
-            expires_at,
-            expires_epoch: expires_at,
-            total_remaining_points,
-            lot_count,
-        })
+        .map(
+            |(expires_at, (total_remaining_points, lot_count))| ExpirationBucketDto {
+                expires_at,
+                expires_epoch: expires_at,
+                total_remaining_points,
+                lot_count,
+            },
+        )
         .collect();
 
     let view = WalletViewResponse {
-        wallet: WalletSummaryDto {
-            tenant_id: wallet.tenant_id.clone(),
-            wallet_id: wallet.wallet_id.clone(),
-            program_id: wallet.program_id.clone(),
-            member_pseudo_id: wallet.member_pseudo_id.clone(),
-            tier_code: wallet.tier_code.clone(),
-            available_balance: wallet.available_balance,
-            pending_balance: wallet.pending_balance,
-            review_debt_total: wallet.review_debt_total,
-            wallet_seq: wallet.wallet_seq,
-            outbox_watermark_seq: wallet.outbox_watermark_seq,
-        },
+        wallet: summary,
         expiration_buckets,
         fefo_lots,
         lots,
-        recent_transactions: wallet.transactions.clone(),
+        recent_transactions,
     };
     Ok((StatusCode::OK, Json(view)))
 }
@@ -1014,6 +1077,12 @@ async fn get_transaction(
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
 
+    if let Some(repo) = &tx.pg_repo {
+        return Ok((
+            StatusCode::OK,
+            Json(repo.transaction(&tx.tenant_id, &tx_id).await?),
+        ));
+    }
     let index = tx.store.tx_index.read().await;
     if let Some(rec) = index.get(&tx_id) {
         Ok((StatusCode::OK, Json(rec.clone())))
@@ -1030,7 +1099,7 @@ async fn post_wallet_qr_token(
     let tenant_hdr = extract_header(&headers, "X-Tenant-Id");
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
-    let issued_at = extract_tx_time(&headers);
+    let issued_at = extract_tx_time(&state, &headers)?;
     let expires_at = issued_at + 60;
 
     let wallet_mutex = tx.lock_wallet(&wallet_id).await;
@@ -1066,8 +1135,11 @@ async fn get_reviews(
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
 
-    let reviews_map = tx.store.reviews.read().await;
-    let list: Vec<ReviewCase> = reviews_map.values().cloned().collect();
+    let list: Vec<ReviewCase> = if let Some(repo) = &tx.pg_repo {
+        repo.reviews(&tx.tenant_id).await?
+    } else {
+        tx.store.reviews.read().await.values().cloned().collect()
+    };
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({
@@ -1097,6 +1169,17 @@ async fn post_resolve_review(
         )));
     }
 
+    if let Some(repo) = &tx.pg_repo {
+        let actor = if state.production {
+            extract_header(&headers, "X-Actor-Id").ok_or(ApiError::Unauthorized)?
+        } else {
+            &req.resolved_by
+        };
+        let review = repo
+            .resolve_review(&tx.tenant_id, &case_id, &req.resolution, actor, &req.note)
+            .await?;
+        return Ok((StatusCode::OK, Json(review)));
+    }
     let wallet_id = {
         let reviews_map = tx.store.reviews.read().await;
         let review = reviews_map
@@ -1155,7 +1238,10 @@ async fn post_pii_decrypt(
             .unwrap_or_else(|| MemberPiiRecord {
                 tenant_id: tx.tenant_id.clone(),
                 member_pseudo_id: member_pseudo_id.clone(),
-                key_id: format!("https://kv-{}.vault.azure.net/keys/pii-cmk/v1", tx.tenant_id),
+                key_id: format!(
+                    "https://kv-{}.vault.azure.net/keys/pii-cmk/v1",
+                    tx.tenant_id
+                ),
                 full_name_plain_aead: "山田 太郎".to_string(),
                 email_plain_aead: "taro.yamada@example.jp".to_string(),
                 phone_plain_aead: "090-1234-5678".to_string(),
@@ -1435,7 +1521,10 @@ async fn post_debug_run_trace(
         let mut wallets = tx.store.wallets.write().await;
         wallets.insert(
             input.wallet_id.clone(),
-            Arc::new(Mutex::new(WalletState::new(&tx.tenant_id, &input.wallet_id))),
+            Arc::new(Mutex::new(WalletState::new(
+                &tx.tenant_id,
+                &input.wallet_id,
+            ))),
         );
     }
 
@@ -1491,7 +1580,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/returns", post(post_returns))
         .route("/v1/adjustments", post(post_adjustments))
         .route("/v1/wallets/{wallet_id}", get(get_wallet))
-        .route("/v1/wallets/{wallet_id}/qr-token", post(post_wallet_qr_token))
+        .route(
+            "/v1/wallets/{wallet_id}/qr-token",
+            post(post_wallet_qr_token),
+        )
         .route("/v1/transactions/{tx_id}", get(get_transaction))
         .route("/v1/reviews", get(get_reviews))
         .route("/v1/reviews/{case_id}/resolve", post(post_resolve_review))
@@ -1513,6 +1605,35 @@ pub fn build_router(state: AppState) -> Router {
             post(verify_tenant_isolation),
         )
         .with_state(state)
+}
+
+pub fn build_production_router(repo: PostgresLedgerRepository, auth: ProductionAuth) -> Router {
+    let state = AppState::production(repo);
+    Router::new()
+        .route("/v1/earns", post(post_earns))
+        .route("/v1/redemptions", post(post_redemptions))
+        .route("/v1/returns", post(post_returns))
+        .route("/v1/adjustments", post(post_adjustments))
+        .route("/v1/wallets/{wallet_id}", get(get_wallet))
+        .route("/v1/transactions/{tx_id}", get(get_transaction))
+        .route("/v1/reviews", get(get_reviews))
+        .route("/v1/reviews/{case_id}/resolve", post(post_resolve_review))
+        .route_layer(axum::middleware::from_fn_with_state(auth, auth::authorize))
+        .route("/healthz", get(production_health))
+        .with_state(state)
+}
+
+async fn production_health(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let repo = state
+        .pg_repo
+        .as_ref()
+        .ok_or(ApiError::DatabaseUnavailable)?;
+    repo.check_ready().await?;
+    Ok(Json(
+        serde_json::json!({"status": "OK", "backend": "postgresql"}),
+    ))
 }
 
 #[cfg(test)]
@@ -1644,8 +1765,12 @@ mod tests {
         assert_eq!(cb_json["review_debt_total"], 300);
 
         // 4. Check review case and resolve it
-        let (_, reviews_json) =
-            response_json(get_reviews(State(state.clone()), headers.clone()).await.unwrap()).await;
+        let (_, reviews_json) = response_json(
+            get_reviews(State(state.clone()), headers.clone())
+                .await
+                .unwrap(),
+        )
+        .await;
         let case_id = reviews_json["reviews"][0]["case_id"]
             .as_str()
             .unwrap()
@@ -1832,7 +1957,8 @@ mod tests {
         // 6. PII dynamic masking for CS_OPERATOR vs AEAD decrypt for PRIV_AUDIT (with optional ticket_id + decrypted_fields + confidential_ledger_receipt)
         let mut cs_headers = headers.clone();
         cs_headers.insert("X-Actor-Role", "CS_OPERATOR".parse().unwrap());
-        let cs_req: PiiDecryptRequest = serde_json::from_str(r#"{"reason":"Inquiry check"}"#).unwrap();
+        let cs_req: PiiDecryptRequest =
+            serde_json::from_str(r#"{"reason":"Inquiry check"}"#).unwrap();
         let (_, cs_pii) = response_json(
             post_pii_decrypt(
                 State(state.clone()),
@@ -1919,7 +2045,10 @@ mod tests {
             .unwrap(),
         )
         .await;
-        assert!(cs_draft["draft_answer"].as_str().unwrap().contains("w-api-1"));
+        assert!(cs_draft["draft_answer"]
+            .as_str()
+            .unwrap()
+            .contains("w-api-1"));
 
         let (_, sim_json) = response_json(
             post_ai_campaign_sim(
@@ -1963,7 +2092,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_pg_real_16_parallel_redeem_race_no_overdraw() {
+    async fn test_pg_real_20_parallel_redeem_race_no_overdraw() {
         let dsn = test_pg_dsn();
         let state = AppState::with_postgres(&dsn);
         let pg_repo = state.pg_repo.as_ref().unwrap().clone();
@@ -1998,11 +2127,9 @@ mod tests {
         assert_eq!(seed_status, StatusCode::OK);
         assert_eq!(seed_json["available_balance"], 1000);
 
-        // Launch 16 parallel Redeem(100 pt) requests against the same wallet in real PostgreSQL 17.
-        // PostgreSQL's `SELECT ... FROM loyalty.wallet ... FOR UPDATE` serializes the 16 transactions.
-        let barrier = Arc::new(tokio::sync::Barrier::new(16));
-        let mut handles = Vec::with_capacity(16);
-        for i in 0..16 {
+        let barrier = Arc::new(tokio::sync::Barrier::new(20));
+        let mut handles = Vec::with_capacity(20);
+        for i in 0..20 {
             let st = state.clone();
             let b = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
@@ -2043,13 +2170,13 @@ mod tests {
                 assert_eq!(body["available_balance"], 0);
                 conflict_count += 1;
             } else {
-                panic!("Unexpected HTTP status in 16-parallel Redeem race: {status} / {body}");
+                panic!("Unexpected HTTP status in 20-parallel Redeem race: {status} / {body}");
             }
         }
 
-        // Exactly 10 redemptions of 100 pt succeed (1,000 -> 0 pt) and 6 fail with 409 INSUFFICIENT_BALANCE.
+        // Exactly 10 redemptions of 100 pt succeed and 10 fail without writing a ledger event.
         assert_eq!(ok_count, 10);
-        assert_eq!(conflict_count, 6);
+        assert_eq!(conflict_count, 10);
 
         // Verify final state in PostgreSQL via an idempotent replay or wallet check
         let mut verify_headers = HeaderMap::new();
@@ -2066,6 +2193,10 @@ mod tests {
         .await;
         assert_eq!(view_json["wallet"]["available_balance"], 0);
         assert_eq!(view_json["wallet"]["wallet_seq"], 11);
+        assert_eq!(
+            pg_repo.audit_counts(tenant_id, wallet_id).await,
+            (11, 11, 11)
+        );
     }
 
     #[tokio::test]
@@ -2149,7 +2280,7 @@ mod tests {
                 headers.clone(),
                 Json(EarnRequest {
                     wallet_id: wallet_id.to_string(),
-                    tx_id: "tx-pg-idem-1-retry".to_string(),
+                    tx_id: "tx-pg-idem-1".to_string(),
                     lot_id: "lot-pg-idem-1".to_string(),
                     points: 500,
                     expires_epoch: 1700009000,
@@ -2166,28 +2297,200 @@ mod tests {
         assert_eq!(b2["wallet_seq"], 1);
 
         // 3. Same Idempotency-Key + mutated payload (points: 9999) -> 409 CONFLICT, error_code = IDEMPOTENCY_CONFLICT
-        let (s3, b3) = response_json(
-            post_earns(
-                State(state.clone()),
-                headers,
-                Json(EarnRequest {
-                    wallet_id: wallet_id.to_string(),
-                    tx_id: "tx-pg-idem-1-tampered".to_string(),
-                    lot_id: "lot-pg-idem-1".to_string(),
-                    points: 9999,
-                    expires_epoch: 1700009000,
-                    campaign_id: None,
-                }),
-            )
-            .await
-            .unwrap(),
+        let error = match post_earns(
+            State(state.clone()),
+            headers,
+            Json(EarnRequest {
+                wallet_id: wallet_id.to_string(),
+                tx_id: "tx-pg-idem-1-tampered".to_string(),
+                lot_id: "lot-pg-idem-1".to_string(),
+                points: 9999,
+                expires_epoch: 1700009000,
+                campaign_id: None,
+            }),
         )
-        .await;
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("Changed request must be rejected"),
+        };
+        let (s3, b3) = response_json(error).await;
         assert_eq!(s3, StatusCode::CONFLICT);
         assert_eq!(b3["status"], "ERROR");
         assert_eq!(b3["error_code"], "IDEMPOTENCY_CONFLICT");
-        assert_eq!(b3["idempotent_replay"], false);
-        assert_eq!(b3["available_balance"], 500);
-        assert_eq!(b3["wallet_seq"], 1);
+        let saved = pg_repo.wallet(tenant_id, wallet_id).await.unwrap();
+        assert_eq!(saved.summary.available_balance, 500);
+        assert_eq!(saved.summary.wallet_seq, 1);
+    }
+
+    #[tokio::test]
+    async fn production_http_uses_authenticated_tenant_and_db_after_restart() {
+        use axum::{body::Body, http::Request};
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        async fn request(
+            app: &Router,
+            path: &str,
+            token: Option<&str>,
+            payload: Option<Value>,
+            tenant: Option<&str>,
+        ) -> (StatusCode, Value) {
+            let mut request = Request::builder()
+                .uri(path)
+                .header("X-Debug-Tx-Time", "123");
+            if let Some(token) = token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            if let Some(tenant) = tenant {
+                request = request.header("X-Tenant-Id", tenant);
+            }
+            let body = if let Some(payload) = payload {
+                request = request
+                    .method("POST")
+                    .header("Content-Type", "application/json")
+                    .header("Idempotency-Key", "pg-http-earn-key");
+                Body::from(payload.to_string())
+            } else {
+                Body::empty()
+            };
+            response_json(
+                app.clone()
+                    .oneshot(request.body(body).unwrap())
+                    .await
+                    .unwrap(),
+            )
+            .await
+        }
+
+        let dsn = test_pg_dsn();
+        let tenant = "tenant-pg-http-regression";
+        let wallet = "wallet-1";
+        let repo = PostgresLedgerRepository::new(&dsn).unwrap();
+        repo.check_ready().await.unwrap();
+        repo.reset_wallet(tenant, wallet).await.unwrap();
+        let secret = b"local-integration-fixture-not-a-secret";
+        let auth =
+            ProductionAuth::new(secret, "test-issuer", "test-api", Some(tenant.into())).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"sub":"checkout-test", "iss":"test-issuer", "aud":"test-api", "exp":now+120,
+                    "tenant_id":tenant, "roles":["loyalty.write","loyalty.read"]}),
+            &jsonwebtoken::EncodingKey::from_secret(secret),
+        )
+        .unwrap();
+        let app = build_production_router(repo.clone(), auth.clone());
+        let earn = json!({"wallet_id":wallet,"tx_id":"pg-http-earn","lot_id":"pg-http-lot",
+                          "points":123,"expires_epoch":now+3600});
+        assert_eq!(
+            request(&app, "/v1/earns", None, Some(earn.clone()), None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request(
+                &app,
+                "/v1/earns",
+                Some(&token),
+                Some(earn.clone()),
+                Some("different-tenant")
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN,
+        );
+        let (status, posted) =
+            request(&app, "/v1/earns", Some(&token), Some(earn.clone()), None).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(posted["available_balance"], 123);
+        let (status, replayed) =
+            request(&app, "/v1/earns", Some(&token), Some(earn.clone()), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replayed["idempotent_replay"], true);
+        for (field, new_value) in [
+            ("expires_epoch", json!(now + 7200)),
+            ("wallet_id", json!("wallet-2")),
+        ] {
+            let mut changed = earn.clone();
+            changed[field] = new_value;
+            let (status, body) =
+                request(&app, "/v1/earns", Some(&token), Some(changed), None).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error_code"], "IDEMPOTENCY_CONFLICT");
+        }
+        drop(app);
+        let restarted = build_production_router(PostgresLedgerRepository::new(&dsn).unwrap(), auth);
+        let (status, view) =
+            request(&restarted, "/v1/wallets/wallet-1", Some(&token), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["wallet"]["available_balance"], 123);
+        assert_eq!(view["lots"].as_array().unwrap().len(), 1);
+        let (status, saved) = request(
+            &restarted,
+            "/v1/transactions/pg-http-earn",
+            Some(&token),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let tx_time = saved["tx_time"].as_u64().unwrap();
+        assert!((now..=now + 120).contains(&tx_time), "{saved}");
+        assert_eq!(repo.audit_counts(tenant, wallet).await, (1, 1, 1));
+
+        let adjustment = json!({"wallet_id":"wallet-2","tx_id":"pg-http-adjust","lot_id":"pg-http-lot",
+                               "delta_points":10,"expires_epoch":now+3600,"reason":"test approval"});
+        let approve = |approved: &Value| {
+            jsonwebtoken::encode(
+                &jsonwebtoken::Header::default(),
+                &json!({"sub":"checkout-test", "iss":"test-issuer", "aud":"test-api", "exp":now+120,
+                        "tenant_id":tenant, "roles":["loyalty.adjust"],
+                        "approval":{"approver_id":"approver-test","adjustment":approved}}),
+                &jsonwebtoken::EncodingKey::from_secret(secret),
+            )
+            .unwrap()
+        };
+        let submit_adjustment = |payload: &Value, approved: &Value| {
+            restarted.clone().oneshot(
+                Request::post("/v1/adjustments")
+                    .header("Authorization", format!("Bearer {}", approve(approved)))
+                    .header("X-Approver-Id", "untrusted-approver")
+                    .header("Idempotency-Key", "pg-http-adjust-key")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+        };
+        let mut changed = adjustment.clone();
+        changed["delta_points"] = json!(11);
+        let (status, _) =
+            response_json(submit_adjustment(&changed, &adjustment).await.unwrap()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) =
+            response_json(submit_adjustment(&adjustment, &adjustment).await.unwrap()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error_code"], "DUPLICATE_LOT_ID");
+        assert_eq!(
+            repo.wallet(tenant, wallet)
+                .await
+                .unwrap()
+                .summary
+                .available_balance,
+            123
+        );
+
+        changed["wallet_id"] = json!(wallet);
+        let (status, body) =
+            response_json(submit_adjustment(&changed, &changed).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["available_balance"], 134);
+        let saved = repo.transaction(tenant, "pg-http-adjust").await.unwrap();
+        assert_eq!(saved.actor_id.as_deref(), Some("checkout-test"));
+        assert_eq!(saved.approver_id.as_deref(), Some("approver-test"));
     }
 }

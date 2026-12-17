@@ -1,135 +1,99 @@
-/**
- * k6 Stress Test: 20x Hot-Wallet Lock Contention & Serialization Verification
- * Reference: docs/loyalty-system-design.html (Chapters 3.3, 4.2, 6.2, 9.2)
- *            contracts/openapi-loyalty-v1.yaml
- *
- * Hammers a SINGLE corporate/merchant hot wallet (`w-hot-corporate-01`) from
- * 20 concurrent virtual users with mixed Earn, FEFO Redeem, LIFO PartialReturn,
- * and duplicate Idempotency-Key replays to verify:
- *   1. Zero negative balances (`available_balance >= 0`) under 20-way contention
- *   2. Monotonic `wallet_seq` ordering via `SELECT ... FOR UPDATE` / actor serialization
- *   3. Exact idempotency under concurrent duplicate retries
- */
-
-import http from 'k6/http';
-import { check } from 'k6';
+import { check, fail } from 'k6';
+import exec from 'k6/execution';
 import { Counter, Rate } from 'k6/metrics';
+import { runId, wallet, write } from './ledger_http.js';
 
-const BASE_URL = __ENV.LEDGER_BASE_URL || 'http://127.0.0.1:8080';
-const TENANT_ID = __ENV.TENANT_ID || 'tenant-retail-a';
-const HOT_WALLET_ID = __ENV.HOT_WALLET_ID || 'w-hot-corporate-01';
-const PROGRAM_ID = __ENV.PROGRAM_ID || 'prog-retail-jp';
-
-const invariantViolations = new Rate('hot_wallet_invariant_violation_rate');
-const serializedCommits = new Counter('hot_wallet_serialized_commits');
-const idempotentReplays = new Counter('hot_wallet_idempotent_replays');
+const walletId = `bench-hot-${runId}`;
+const replayWallet = `${walletId}-idem`;
+const committed = new Counter('hot_wallet_redeem_committed');
+const insufficient = new Counter('hot_wallet_redeem_insufficient');
+const first = new Counter('hot_wallet_same_key_first');
+const retries = new Counter('hot_wallet_same_key_replays');
+const violated = new Rate('hot_wallet_invariant_violation_rate');
 
 export const options = {
   scenarios: {
-    hot_wallet_20x: {
-      executor: 'per-vu-iterations',
-      vus: 20,
-      iterations: 50,
-      maxDuration: '2m',
-    },
+    hot_wallet: { executor: 'per-vu-iterations', vus: 20, iterations: 1, maxDuration: '30s' }
   },
   thresholds: {
-    hot_wallet_invariant_violation_rate: ['rate==0'],
-  },
+    hot_wallet_redeem_committed: ['count==10'],
+    hot_wallet_redeem_insufficient: ['count==10'],
+    hot_wallet_same_key_first: ['count==1'],
+    hot_wallet_same_key_replays: ['count==19'],
+    hot_wallet_invariant_violation_rate: ['rate==0']
+  }
 };
 
-function headersWithIdem(idemKey) {
-  return {
-    'Content-Type': 'application/json',
-    'X-Tenant-Id': TENANT_ID,
-    'Idempotency-Key': idemKey,
-  };
+export function setup() {
+  const expires = Math.floor(Date.now() / 1000) + 86400;
+  const res = write('earns', `${walletId}-seed`, {
+    wallet_id: walletId, lot_id: `${walletId}-lot`, points: 1000,
+    expires_epoch: expires
+  });
+  if (res.status !== 200 || res.json('idempotent_replay') !== false) {
+    fail(`Hot wallet could not be seeded (${res.status}); LOAD_RUN_ID must be fresh`);
+  }
+  return { expires };
 }
 
-export default function () {
-  const txTime = 1700000000 + __ITER * 10 + __VU;
-  const earnTxId = `hot-earn-vu${__VU}-it${__ITER}`;
-  const earnIdem = `hot-idem-earn-vu${__VU}-it${__ITER}`;
-
-  // 1. Concurrent Earn on the single hot wallet
-  const earnRes = http.post(
-    `${BASE_URL}/v1/points/earn`,
-    JSON.stringify({
-      wallet_id: HOT_WALLET_ID,
-      program_id: PROGRAM_ID,
-      tx_id: earnTxId,
-      lot_id: `hot-lot-vu${__VU}-it${__ITER}`,
-      points: 150,
-      expires_at: txTime + 86400 * 30,
-      tx_time: txTime,
-    }),
-    { headers: headersWithIdem(earnIdem) }
-  );
-
-  const earnBody = earnRes.json();
-  const okEarn = check(earnRes, {
-    'hot earn 200': (r) => r.status === 200,
-    'hot earn balance >= 0': () => earnBody && earnBody.available_balance >= 0,
+export default function ({ expires }) {
+  const duplicate = write('earns', replayWallet, {
+    wallet_id: replayWallet, lot_id: replayWallet, points: 77, expires_epoch: expires
   });
-  invariantViolations.add(!okEarn);
-  if (okEarn) {
-    serializedCommits.add(1);
+  const replayFlag = duplicate.status === 200 ? duplicate.json('idempotent_replay') : null;
+  violated.add(typeof replayFlag !== 'boolean');
+  if (replayFlag === false) first.add(1);
+  if (replayFlag === true) retries.add(1);
+
+  const id = `${walletId}-${exec.scenario.iterationInTest}`;
+  const payload = { wallet_id: walletId, points: 100 };
+  const res = write('redemptions', id, payload);
+  const statusOk = res.status === 200 && res.json('idempotent_replay') === false
+    && res.json('available_balance') >= 0;
+  const rejected = res.status === 409 && res.json('error_code') === 'INSUFFICIENT_BALANCE';
+  violated.add(!(statusOk || rejected));
+  if (statusOk) {
+    committed.add(1);
+    const replay = write('redemptions', id, payload);
+    violated.add(!check(replay, {
+      'replay does not reapply redemption': (r) => r.status === 200 && r.json('idempotent_replay') === true
+    }));
+  } else if (rejected) {
+    insufficient.add(1);
   }
+}
 
-  // 2. Concurrent FEFO Redeem racing with other VUs on the same wallet
-  const redeemTxId = `hot-redeem-vu${__VU}-it${__ITER}`;
-  const redeemIdem = `hot-idem-redeem-vu${__VU}-it${__ITER}`;
-  const redeemPts = __VU % 3 === 0 ? 500 : 100; // Mix valid and insufficient-balance attempts
-
-  const redeemRes = http.post(
-    `${BASE_URL}/v1/points/redeem`,
-    JSON.stringify({
-      wallet_id: HOT_WALLET_ID,
-      program_id: PROGRAM_ID,
-      tx_id: redeemTxId,
-      points: redeemPts,
-      tx_time: txTime + 1,
-    }),
-    { headers: headersWithIdem(redeemIdem) }
-  );
-
-  const redeemBody = redeemRes.json();
-  const okRedeem = check(redeemRes, {
-    'hot redeem 200 or 409': (r) => r.status === 200 || r.status === 409,
-    'hot redeem non-negative balance': () =>
-      redeemBody && redeemBody.available_balance >= 0,
+export function teardown() {
+  const res = wallet(walletId);
+  const ok = check(res, {
+    'final PostgreSQL wallet is 0 with sequence 11': (r) => r.status === 200
+      && r.json('wallet.available_balance') === 0 && r.json('wallet.wallet_seq') === 11
   });
-  invariantViolations.add(!okRedeem);
+  violated.add(!ok);
+  violated.add(!check(wallet(replayWallet), {
+    'same-key wallet was written exactly once': (r) => r.status === 200
+      && r.json('wallet.available_balance') === 77 && r.json('wallet.wallet_seq') === 1
+  }));
+  if (!ok) return;
 
-  // 3. If Redeem succeeded, issue a concurrent PartialReturn + duplicate Idempotency-Key replay
-  if (redeemRes.status === 200) {
-    serializedCommits.add(1);
-    const retIdem = `hot-idem-return-vu${__VU}-it${__ITER}`;
-    const retPayload = JSON.stringify({
-      wallet_id: HOT_WALLET_ID,
-      program_id: PROGRAM_ID,
-      tx_id: `hot-return-vu${__VU}-it${__ITER}`,
-      ref_tx_id: redeemTxId,
-      points: 40,
-      tx_time: txTime + 2,
-    });
-
-    const retRes1 = http.post(`${BASE_URL}/v1/points/return`, retPayload, {
-      headers: headersWithIdem(retIdem),
-    });
-    const retRes2 = http.post(`${BASE_URL}/v1/points/return`, retPayload, {
-      headers: headersWithIdem(retIdem),
-    });
-
-    const retBody2 = retRes2.json();
-    const okReplay = check(retRes2, {
-      'return replay 200': (r) => r.status === 200 && retRes1.status === 200,
-      'return replay flagged idempotent_replay=true': () =>
-        retBody2 && retBody2.idempotent_replay === true,
-    });
-    invariantViolations.add(!okReplay);
-    if (okReplay) {
-      idempotentReplays.add(1);
-    }
+  const redemption = res.json('recent_transactions').find((tx) => tx.tx_kind === 'REDEEM');
+  if (!redemption) {
+    violated.add(true);
+    return;
   }
+  const returnId = `${walletId}-return`;
+  const payload = { wallet_id: walletId, ref_tx_id: redemption.tx_id, mode: 'PARTIAL_RETURN', points: 40 };
+  const returned = write('returns', returnId, payload);
+  violated.add(!check(returned, {
+    'partial return restores the requested points': (r) => r.status === 200
+      && r.json('idempotent_replay') === false && r.json('available_balance') === 40
+  }));
+  violated.add(!check(write('returns', returnId, payload), {
+    'partial return is replayed, not applied twice': (r) => r.status === 200
+      && r.json('idempotent_replay') === true
+  }));
+  violated.add(!check(wallet(walletId), {
+    'partial return leaves 40 points and sequence 12': (r) => r.status === 200
+      && r.json('wallet.available_balance') === 40 && r.json('wallet.wallet_seq') === 12
+  }));
 }

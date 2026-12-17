@@ -6,66 +6,8 @@
 
 BEGIN;
 
-DO $$
-BEGIN
-    CREATE EXTENSION IF NOT EXISTS pgtap;
-EXCEPTION
-    WHEN OTHERS THEN
-        RAISE NOTICE 'Using built-in TAP assertion shim on Azure HorizonDB (%):', SQLERRM;
-
-        CREATE OR REPLACE FUNCTION public.plan(p_count INT)
-        RETURNS TEXT LANGUAGE sql AS $f$
-            SELECT '1..' || p_count::TEXT;
-        $f$;
-
-        CREATE OR REPLACE FUNCTION public.is(p_have ANYELEMENT, p_want ANYELEMENT, p_descr TEXT)
-        RETURNS TEXT LANGUAGE plpgsql AS $f$
-        BEGIN
-            IF p_have IS NOT DISTINCT FROM p_want THEN
-                RETURN 'ok - ' || p_descr;
-            ELSE
-                RAISE EXCEPTION 'TAP FAILED: % (have=%, want=%)', p_descr, p_have, p_want;
-            END IF;
-        END;
-        $f$;
-
-        CREATE OR REPLACE FUNCTION public.ok(p_cond BOOLEAN, p_descr TEXT)
-        RETURNS TEXT LANGUAGE plpgsql AS $f$
-        BEGIN
-            IF p_cond IS TRUE THEN
-                RETURN 'ok - ' || p_descr;
-            ELSE
-                RAISE EXCEPTION 'TAP FAILED: % (cond=%)', p_descr, p_cond;
-            END IF;
-        END;
-        $f$;
-
-        CREATE OR REPLACE FUNCTION public.throws_ok(p_sql TEXT, p_errcode TEXT, p_errmsg TEXT, p_descr TEXT)
-        RETURNS TEXT LANGUAGE plpgsql AS $f$
-        DECLARE
-            v_state TEXT;
-        BEGIN
-            BEGIN
-                EXECUTE p_sql;
-            EXCEPTION
-                WHEN OTHERS THEN
-                    GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE;
-                    IF p_errcode IS NULL OR v_state = p_errcode THEN
-                        RETURN 'ok - ' || p_descr || ' (SQLSTATE ' || v_state || ')';
-                    ELSE
-                        RAISE EXCEPTION 'TAP FAILED: % (expected SQLSTATE %, got %)', p_descr, p_errcode, v_state;
-                    END IF;
-            END;
-            RAISE EXCEPTION 'TAP FAILED: % (expected exception %, but statement succeeded)', p_descr, p_errcode;
-        END;
-        $f$;
-
-        CREATE OR REPLACE FUNCTION public.finish()
-        RETURNS SETOF TEXT LANGUAGE sql AS $f$
-            SELECT '# All 12 TAP assertions passed on Azure HorizonDB PostgreSQL 17'::TEXT;
-        $f$;
-END
-$$;
+CREATE EXTENSION IF NOT EXISTS pgtap;
+SELECT '# pgTAP extension ' || extversion FROM pg_extension WHERE extname = 'pgtap';
 
 SELECT plan(12);
 

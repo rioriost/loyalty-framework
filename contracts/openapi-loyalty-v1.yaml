@@ -3,21 +3,22 @@ info:
   title: HorizonDB Loyalty Core, Tenant Admin & Member API
   version: 1.2.0
   description: >
-    Frozen Wave 0 OpenAPI 3.1 contract for Loyalty Ledger operations, Member PWA,
-    and Tenant Admin Portal (PII masking/decrypt, AI RAG assistant, Clawback review
-    resolution, and Fabric campaign simulation).
+    Authenticated PostgreSQL-backed ledger API. Operations tagged Demo are not
+    exposed by the production Rust API or BFF. The production token's tenant_id
+    claim determines the tenant and the server sets the transaction time.
 servers:
   - url: http://localhost:8080
     description: Local Rust Axum API Server (SA-3)
+security:
+  - bearerAuth: []
 paths:
   /v1/earns:
     post:
       summary: Grant points into a new PointLot with optional sharded campaign budget
+      description: Requires `loyalty.write`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
-        - $ref: "#/components/parameters/IsolationModeHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
-        - $ref: "#/components/parameters/DebugTxTimeHeader"
       requestBody:
         required: true
         content:
@@ -39,15 +40,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LedgerCommandResponse"
+        "409":
+          $ref: "#/components/responses/CommandConflict"
 
   /v1/redemptions:
     post:
       summary: Redeem points strictly in FEFO order (expires_epoch ASC, earned_epoch ASC, lot_id ASC)
+      description: Requires `loyalty.write`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
-        - $ref: "#/components/parameters/IsolationModeHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
-        - $ref: "#/components/parameters/DebugTxTimeHeader"
       requestBody:
         required: true
         content:
@@ -67,16 +69,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/LedgerCommandResponse"
         "409":
-          description: Insufficient balance (full atomic rejection)
+          $ref: "#/components/responses/CommandConflict"
 
   /v1/returns:
     post:
       summary: Process LIFO partial return or Earn cancellation (Clawback)
+      description: Requires `loyalty.write`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
-        - $ref: "#/components/parameters/IsolationModeHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
-        - $ref: "#/components/parameters/DebugTxTimeHeader"
       requestBody:
         required: true
         content:
@@ -98,22 +99,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LedgerCommandResponse"
+        "409":
+          $ref: "#/components/responses/CommandConflict"
 
   /v1/adjustments:
     post:
-      summary: Privileged manual balance adjustment with dual-control approver & Confidential Ledger audit
+      summary: Privileged manual balance adjustment audited in the PostgreSQL ledger
+      description: >
+        Requires `loyalty.adjust` and a trusted token with an `approval` claim
+        containing `approver_id` distinct from `sub` and `adjustment` matching
+        the request body. Identity/approval headers cannot authorize adjustments.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
-        - $ref: "#/components/parameters/IsolationModeHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
-        - name: X-Actor-Id
-          in: header
-          required: true
-          schema: { type: string }
-        - name: X-Approver-Id
-          in: header
-          required: true
-          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -131,12 +129,19 @@ paths:
       responses:
         "200":
           description: Adjustment recorded and audited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerCommandResponse"
         "403":
-          description: Rejected when X-Actor-Id == X-Approver-Id (segregation of duties violation)
+          description: Insufficient role or missing, self-issued or mismatched approval
+        "409":
+          $ref: "#/components/responses/CommandConflict"
 
   /v1/wallets/{wallet_id}:
     get:
       summary: Get wallet summary, expiration buckets, active lots, and recent ledger transactions
+      description: Requires `loyalty.read`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - name: wallet_id
@@ -150,10 +155,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WalletViewResponse"
+        "404":
+          description: Wallet not found in the authenticated tenant
 
   /v1/transactions/{tx_id}:
     get:
       summary: Get transaction detail and per-lot delta breakdown
+      description: Requires `loyalty.read`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - name: tx_id
@@ -163,9 +171,13 @@ paths:
       responses:
         "200":
           description: Transaction detail
+        "404":
+          description: Transaction not found in the authenticated tenant
 
   /v1/wallets/{wallet_id}/qr-token:
     post:
+      tags: [Demo]
+      security: []
       summary: Issue short-lived (60s) one-time HMAC QR token for Member Mobile PWA
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
@@ -180,6 +192,7 @@ paths:
   /v1/reviews:
     get:
       summary: List Clawback shortfall review cases for Tenant Admin Portal
+      description: Requires `loyalty.read`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
       responses:
@@ -189,6 +202,7 @@ paths:
   /v1/reviews/{case_id}/resolve:
     post:
       summary: Resolve an unrecovered Clawback review case (WAIVED / DEBT_RECORDED / RECOVERED)
+      description: Requires `loyalty.review`. The resolved-by identity is taken from `sub`.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - name: case_id
@@ -212,6 +226,8 @@ paths:
 
   /v1/members/{member_pseudo_id}/pii-decrypt:
     post:
+      tags: [Demo]
+      security: []
       summary: Decrypt AEAD PII via tenant Key Vault key (requires PRIV_AUDIT role; logs to Confidential Ledger)
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
@@ -239,6 +255,8 @@ paths:
 
   /v1/ai/cs-draft:
     post:
+      tags: [Demo]
+      security: []
       summary: Generate grounded CS inquiry response using azure_ai + pg_diskann (tenant_id filtered)
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
@@ -258,6 +276,8 @@ paths:
 
   /v1/ai/campaign-sim:
     post:
+      tags: [Demo]
+      security: []
       summary: Convert natural language campaign rule into DSL and estimate point liability via Fabric mirror stats
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
@@ -276,30 +296,39 @@ paths:
           description: Generated campaign DSL, 128-shard allocation, and Fabric projected budget consumption
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: HS256 token with `iss`, `aud`, `exp`, `sub`, `tenant_id` and `roles`.
   parameters:
     TenantIdHeader:
       name: X-Tenant-Id
       in: header
-      required: true
-      schema: { type: string }
-    IsolationModeHeader:
-      name: X-Isolation-Mode
-      in: header
       required: false
-      schema:
-        type: string
-        enum: [DeploymentStamp, SharedRls]
-        default: DeploymentStamp
+      description: If supplied to production, must match `tenant_id` in the verified token.
+      schema: { type: string }
     IdempotencyKeyHeader:
       name: Idempotency-Key
       in: header
       required: true
-      schema: { type: string }
-    DebugTxTimeHeader:
-      name: X-Debug-Tx-Time
-      in: header
-      required: false
-      schema: { type: integer }
+      description: Tenant-wide key. Reuse only with the same wallet and business request.
+      schema: { type: string, minLength: 1, maxLength: 256 }
+  responses:
+    CommandConflict:
+      description: >
+        The command was rejected, e.g. IDEMPOTENCY_CONFLICT, IDEMPOTENCY_RECEIPT_EXPIRED,
+        DUPLICATE_TRANSACTION_ID, or INSUFFICIENT_BALANCE.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, error_code, idempotent_replay]
+            properties:
+              status: { const: ERROR }
+              error_code: { type: string }
+              idempotent_replay: { type: boolean }
   schemas:
     LedgerCommandResponse:
       type: object
@@ -347,8 +376,16 @@ components:
         reason: { type: string }
     WalletViewResponse:
       type: object
-      required: [wallet, lots, recent_transactions]
+      required: [wallet, expiration_buckets, fefo_lots, lots, recent_transactions]
       properties:
-        wallet: { type: object }
-        lots: { type: array, items: { type: object } }
+        wallet:
+          type: object
+          required: [wallet_id, available_balance, wallet_seq]
+          properties:
+            wallet_id: { type: string }
+            available_balance: { type: integer, format: int64 }
+            wallet_seq: { type: integer, format: int64 }
+        expiration_buckets: { type: array, items: { type: object } }
+        fefo_lots: { type: array, items: { $ref: "#/components/schemas/LotSnapshot" } }
+        lots: { type: array, items: { $ref: "#/components/schemas/LotSnapshot" } }
         recent_transactions: { type: array, items: { type: object } }

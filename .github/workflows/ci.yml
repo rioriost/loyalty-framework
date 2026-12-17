@@ -34,13 +34,15 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17-bookworm
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: loyalty_test
         ports:
           - 5432:5432
+        volumes:
+          - /tmp/loyalty-ci-pg-socket:/var/run/postgresql
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -51,22 +53,47 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loyalty_test
     steps:
       - uses: actions/checkout@v4
-      - name: Apply PostgreSQL 17 migrations (001..005) and seed data
+      - name: Install real pgTAP in PostgreSQL 17 service
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/001_ledger.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/002_partitions.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/003_rls.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/004_pii_anon.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/005_pg_trace_oracle.sql
+          docker exec "$POSTGRES_CONTAINER" bash -ec \
+            'apt-get update -qq && apt-get install -y --no-install-recommends postgresql-17-pgtap'
+      - name: Apply PostgreSQL 17 migrations and seed data
+        run: |
+          for migration in db/migrations/*.sql; do
+            psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f "$migration"
+          done
           psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/seed/seed_tenants_and_members.sql
       - name: Verify SQL contracts and real PostgreSQL 17 pgTAP suite
-        run: python3 db/tests/verify_db_contracts.py --require-postgresql --pg-dsn "$PG_DSN"
-      - name: Run cargo test across workspace against real PostgreSQL 17
-        run: cargo test --workspace -- --nocapture
+        shell: bash
+        run: python3 db/tests/verify_db_contracts.py --require-postgresql --pg-dsn "$PG_DSN" 2>&1 | tee "$RUNNER_TEMP/pgtap.log"
+      - name: Run Rust tests against PostgreSQL 17
+        shell: bash
+        run: cargo test --locked --workspace -- --nocapture 2>&1 | tee "$RUNNER_TEMP/rust-postgresql.log"
       - name: Build release binaries (core-oracle & loyalty-api)
         run: |
-          cargo build --release --workspace
+          cargo build --locked --release --workspace
           ./target/release/core-oracle --version
+      - name: Verify authenticated BFF to API to PostgreSQL across API process restart
+        shell: bash
+        env:
+          LEDGER_E2E_API_BINARY: ./target/release/loyalty-api
+          LEDGER_E2E_PG_DSN: host=/tmp/loyalty-ci-pg-socket user=loyalty_http_ci dbname=loyalty_test
+        run: |
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 \
+            -c 'CREATE ROLE loyalty_http_ci LOGIN NOINHERIT NOBYPASSRLS' \
+            -c 'GRANT loyalty_app_role TO loyalty_http_ci'
+          node web/e2e/run_e2e_tests.mjs 2>&1 | tee "$RUNNER_TEMP/production-http.log"
+      - name: Upload PostgreSQL and HTTP test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-and-pgtap-evidence
+          path: |
+            ${{ runner.temp }}/pgtap.log
+            ${{ runner.temp }}/rust-postgresql.log
+            ${{ runner.temp }}/production-http.log
       - name: Upload Rust release binaries artifact
         uses: actions/upload-artifact@v4
         with:
@@ -122,25 +149,38 @@ jobs:
           chmod +x formal/.lake/build/bin/loyalty-oracle target/release/core-oracle target/release/loyalty-api
           ./formal/.lake/build/bin/loyalty-oracle --version
           ./target/release/core-oracle --version
-      - name: Apply PostgreSQL 17 migrations (001..005) and seed data
+      - name: Apply PostgreSQL 17 migrations and seed data
         run: |
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/001_ledger.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/002_partitions.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/003_rls.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/004_pii_anon.sql
-          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/migrations/005_pg_trace_oracle.sql
+          for migration in db/migrations/*.sql; do
+            psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f "$migration"
+          done
           psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/seed/seed_tenants_and_members.sql
-      - name: Run 10,000-seed 3-Way Differential Harness (Lean 4 vs Rust vs PostgreSQL 17, --no-fallback)
+      - name: Run 10,000-seed model differential (Lean CLI, Rust CLI, PostgreSQL SQL function)
         run: |
+          psql "$PG_DSN" -X -v ON_ERROR_STOP=1 -f db/tests/setup_trace_oracle.sql
           python3 tests/diff-harness/run_diff_10k.py \
             --seeds 10000 \
             --no-fallback \
-            --pg-dsn "$PG_DSN"
-      - name: Run Phase 04 Property, Boundary, Mutation & TLA+ Model Checking Suite
+            --pg-dsn "$PG_DSN" \
+            --evidence-out "$RUNNER_TEMP/model-differential.json"
+      - name: Fetch and verify TLC
         run: |
-          python3 tests/property/run_property_and_mutation_suite.py --pg-dsn "$PG_DSN"
-      - name: Run Security Penetration & Concurrency Stress Suites
+          curl --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          printf 'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  %s\n' \
+            "$RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+      - name: Run cross-engine boundaries, real Rust source mutation, and TLC
         run: |
-          python3 tests/penetration/run_penetration_suite.py
-          python3 tests/load/run_concurrency_stress.py
+          python3 tests/property/run_property_and_mutation_suite.py \
+            --pg-dsn "$PG_DSN" --tlc-jar "$RUNNER_TEMP/tla2tools.jar" \
+            --evidence-out "$RUNNER_TEMP/property-mutation-tlc.json"
+      - name: Upload model differential and source mutation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-and-mutation-evidence
+          path: |
+            ${{ runner.temp }}/model-differential.json
+            ${{ runner.temp }}/property-mutation-tlc.json
 

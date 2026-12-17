@@ -434,14 +434,14 @@ footer{padding:25px 0;color:#496155;font-size:13px}
                 <tr data-wave="W3" data-sa="SA-6">
                   <th scope="row">Wave 3<br><span class="mono">Day 7–8</span></th>
                   <td><span class="badge sa6">SA-6</span></td>
-                  <td><strong>3者間差分試験（Lean 4 <code>loyalty-oracle</code> ↔ Rust <code>core-oracle</code> ↔ HorizonDB <code>loyalty-api</code>）</strong>の10,000シード実行（注入時刻 <code>tx_time</code> 固定・<code>wallet_seq</code> 確定順比較）、およびOracle 19cオフラインDMS移行リハーサル実施。</td>
-                  <td>10,000シードで3者間の残高・ロット内訳・応答コードの不一致 <strong>0件</strong>、移行照合差分 <strong>0件</strong>。</td>
+                  <td><strong>仕様差分（Lean 4 <code>loyalty-oracle</code> ↔ Rust <code>core-oracle</code> ↔ PostgreSQL 17 <code>loyalty.eval_trace_pg</code>）</strong>の10,000シード実行。本番HTTPは別ゲートで認証、台帳永続化、実プロセス再起動、20並列競合を検証する。</td>
+                  <td>仕様モデル間の残高・ロット・応答コードの不一致 <strong>0件</strong>。Oracle 19c移行照合差分 <strong>0件</strong> は原本と移行先で別途確認し、モデル差分の結果で代替しない。</td>
                 </tr>
                 <tr data-wave="W4" data-sa="Lead">
                   <th scope="row">Wave 4<br><span class="mono">Day 9–10</span></th>
                   <td><strong>全SA + 監査</strong></td>
                   <td>1スタンプ300 cmd/s負荷試験、ホットウォレット20並列競合試験、テナント越境ペネトレーション試験、PITR復旧＆再送突合訓練、および <code>code-review</code> / <code>security-review</code> エージェントによる最終監査。</td>
-                  <td>書込p95 ≦ 300ms、Outbox滞留 ≦ 60s、High/Critical脆弱性0件、本番リリース承認。</td>
+                  <td>本番相当の1スタンプで300 cmd/sを15分持続。書込p95 ≦ 300ms、Outbox滞留 ≦ 60s、High/Critical脆弱性0件。本番相当のHorizonDB・配送先・PITR・Oracleの実測が揃うまでは未承認。手順は <a href="../README.md#43-horizondb-リリースゲート">READMEのリリースゲート</a> を参照。</td>
                 </tr>
               </tbody>
             </table>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-20-Thread Hot-Wallet Contention, 128-Way Campaign Shard & SLO Throughput Stress Suite
+20-Thread Hot-Wallet Contention and 128-Way Campaign Shard Simulation
 Reference: docs/loyalty-system-design.html (Chapters 1.4, 3.3, 4.2, 6.2, 9.2)
            contracts/sql-contract.sql
            contracts/openapi-loyalty-v1.yaml
@@ -20,16 +20,12 @@ Executes locally without requiring external containers:
        split across 128 shards via `SHA256(wallet_id) % 128`) until exhaustion.
      - Verifies zero over-issuance (`granted_total == 50,000`, `remaining_total == 0`)
        and deterministic `CAMPAIGN_BUDGET_EXHAUSTED` rejection once depleted.
-  3. Multi-Wallet Stamp Throughput & p95/p99 Latency Benchmark:
-     - Measures p95 and p99 latency for `Earn`, `Redeem` (FEFO), and `Balance`
-       operations and verifies all Chapter 1.4 SLO thresholds pass.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import random
 import sys
 import threading
@@ -386,105 +382,18 @@ def run_128_shard_campaign_stress() -> Dict[str, Any]:
     }
 
 
-def percentile(sorted_vals: List[float], pct: float) -> float:
-    if not sorted_vals:
-        return 0.0
-    idx = min(len(sorted_vals) - 1, max(0, math.ceil((pct / 100.0) * len(sorted_vals)) - 1))
-    return round(sorted_vals[idx], 3)
-
-
-def run_slo_latency_benchmark() -> Dict[str, Any]:
-    """
-    Benchmarks Earn, FEFO Redeem, and Balance Inquiry latencies and verifies
-    Chapter 1.4 SLO targets (Earn p95 <= 80ms, Redeem p95 <= 120ms, Balance p95 <= 25ms).
-    """
-    sql_engine = HorizonDbSqlEngine()
-    cur = sql_engine.conn.cursor()
-    tenant_id = "tenant-retail-a"
-
-    earn_lat_ms: List[float] = []
-    redeem_lat_ms: List[float] = []
-    balance_lat_ms: List[float] = []
-
-    for i in range(200):
-        wallet_id = f"w-bench-{i:04d}"
-        trace_in = {
-            "protocol_version": "1.0",
-            "seed": 900000 + i,
-            "tenant_id": tenant_id,
-            "isolation_mode": "DeploymentStamp",
-            "wallet_id": wallet_id,
-            "commands": [
-                {
-                    "step": 1,
-                    "idempotency_key": "b-cmd-1",
-                    "tx_time": 1000,
-                    "kind": "Earn",
-                    "tx_id": "b-tx-1",
-                    "lot_id": "L1",
-                    "points": 500,
-                    "expires_at": 5000,
-                },
-                {
-                    "step": 2,
-                    "idempotency_key": "b-cmd-2",
-                    "tx_time": 1010,
-                    "kind": "Redeem",
-                    "tx_id": "b-tx-2",
-                    "points": 200,
-                },
-            ],
-        }
-        t0 = time.perf_counter()
-        sql_engine.evaluate_trace(trace_in)
-        t1 = time.perf_counter()
-        step_ms = ((t1 - t0) * 1000.0) / 2.0
-        earn_lat_ms.append(step_ms)
-        redeem_lat_ms.append(step_ms)
-
-        full_wid = f"{wallet_id}-s{900000 + i}"
-        tb0 = time.perf_counter()
-        row = cur.execute(
-            "SELECT available_balance, wallet_seq FROM wallet WHERE tenant_id = ? AND wallet_id = ?",
-            (tenant_id, full_wid),
-        ).fetchone()
-        tb1 = time.perf_counter()
-        assert row is not None and row["available_balance"] == 300
-        balance_lat_ms.append((tb1 - tb0) * 1000.0)
-
-    earn_lat_ms.sort()
-    redeem_lat_ms.sort()
-    balance_lat_ms.sort()
-
-    metrics = {
-        "earn_p95_ms": percentile(earn_lat_ms, 95),
-        "earn_p99_ms": percentile(earn_lat_ms, 99),
-        "redeem_p95_ms": percentile(redeem_lat_ms, 95),
-        "redeem_p99_ms": percentile(redeem_lat_ms, 99),
-        "balance_p95_ms": percentile(balance_lat_ms, 95),
-        "balance_p99_ms": percentile(balance_lat_ms, 99),
-    }
-
-    assert metrics["earn_p95_ms"] <= 80.0 and metrics["earn_p99_ms"] <= 150.0
-    assert metrics["redeem_p95_ms"] <= 120.0 and metrics["redeem_p99_ms"] <= 220.0
-    assert metrics["balance_p95_ms"] <= 25.0 and metrics["balance_p99_ms"] <= 50.0
-    return metrics
-
-
 def main() -> int:
     start_ts = time.perf_counter()
     hot_report = run_hot_wallet_20x_stress()
     shard_report = run_128_shard_campaign_stress()
-    slo_report = run_slo_latency_benchmark()
 
     summary = {
         "status": "PASS",
         "hot_wallet_20x_contention": hot_report,
         "campaign_128_shard_stress": shard_report,
-        "stamp_slo_latency_ms": slo_report,
         "elapsed_seconds": round(time.perf_counter() - start_ts, 3),
     }
-    print("[OK] Concurrency, Hot-Wallet 20x & 128-Shard Load Stress Suite Passed:")
+    print("[OK] Python/SQLite simulation passed; this is not production load evidence:")
     print(json.dumps(summary, indent=2))
     return 0
 

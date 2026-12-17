@@ -499,23 +499,29 @@ def run_postgresql_pgtap_verification(pg_dsn: str) -> Dict[str, Any]:
         ["psql", pg_dsn, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", str(PGTAP_SQL)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        check=True,
+        check=False,
         timeout=30,
     )
+    if tap_proc.returncode:
+        raise RuntimeError("Real pgTAP execution failed:\n" + tap_proc.stderr.decode("utf-8"))
     tap_lines = [ln.strip() for ln in tap_proc.stdout.decode("utf-8").splitlines() if ln.strip()]
-    ok_lines = [ln for ln in tap_lines if ln.startswith("ok ")]
-    not_ok_lines = [ln for ln in tap_lines if ln.startswith("not ok ")]
-    if not_ok_lines or len(ok_lines) < 10:
+    extension = next((line.removeprefix("# pgTAP extension ") for line in tap_lines
+                      if line.startswith("# pgTAP extension ")), None)
+    plan_lines = [line for line in tap_lines if re.fullmatch(r"1\.\.\d+", line)]
+    ok_numbers = [int(match.group(1)) for line in tap_lines if (match := re.match(r"ok (\d+)\b", line))]
+    failed = [ln for ln in tap_lines if ln.startswith("not ok ") or re.search(r"# (SKIP|TODO)\b", ln, re.I)]
+    if not extension or plan_lines != ["1..12"] or ok_numbers != list(range(1, 13)) or failed:
         raise AssertionError(
-            f"pgTAP suite failed or incomplete on real PostgreSQL (ok={len(ok_lines)}, not_ok={len(not_ok_lines)}): {tap_lines}"
+            f"pgTAP did not execute all required assertions on real PostgreSQL: {tap_lines}"
         )
     return {
         "executed": True,
         "engine_kind": "real_postgresql",
         "pg_version": pg_version,
-        "pgtap_plan": "1..10",
-        "passed_assertions": len(ok_lines),
-        "failed_assertions": len(not_ok_lines),
+        "pgtap_extension_version": extension,
+        "pgtap_plan": plan_lines[0],
+        "passed_assertions": len(ok_numbers),
+        "failed_assertions": 0,
     }
 
 

@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBffServer } from '../bff/server.mjs';
+import { createDemoBffServer } from '../bff/demo-server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,7 +17,8 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 async function requestJson(baseUrl, urlPath, { method = 'GET', headers = {}, body = null } = {}) {
   const init = {
     method,
-    headers: { ...headers }
+    headers: { ...headers },
+    signal: AbortSignal.timeout(10000)
   };
   if (body !== null) {
     init.headers['Content-Type'] = 'application/json';
@@ -34,6 +39,95 @@ async function requestJson(baseUrl, urlPath, { method = 'GET', headers = {}, bod
   };
 }
 
+async function runProductionPersistenceTest(binary, dsn) {
+  assert.ok(dsn, 'LEDGER_E2E_PG_DSN must point to a disposable migrated database');
+  const secret = 'ci-only-production-http-test-key-32-bytes';
+  const tenant = 'tenant-retail-a';
+  const settings = {
+    ...process.env,
+    PG_DSN: dsn,
+    LOYALTY_API_MODE: 'production',
+    LOYALTY_API_BIND: '127.0.0.1:0',
+    ISOLATION_MODE: 'DeploymentStamp',
+    TENANT_ID: tenant,
+    LOYALTY_AUTH_HS256_KEY: secret,
+    LOYALTY_AUTH_ISSUER: 'local-e2e',
+    LOYALTY_AUTH_AUDIENCE: 'loyalty-api'
+  };
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const claims = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+    iss: settings.LOYALTY_AUTH_ISSUER, aud: settings.LOYALTY_AUTH_AUDIENCE, exp: now + 300,
+    sub: 'e2e-principal', tenant_id: tenant, roles: ['loyalty.read', 'loyalty.write']
+  })}`;
+  const auth = `Bearer ${claims}.${createHmac('sha256', secret).update(claims).digest('base64url')}`;
+  const id = `http-e2e-${randomUUID()}`;
+  const earn = { wallet_id: id, lot_id: id, tx_id: id, points: 123, expires_epoch: now + 3600 };
+  const headers = { Authorization: auth, 'Idempotency-Key': id };
+
+  async function withApi(fn) {
+    const api = spawn(binary, [], { env: settings, stdio: ['ignore', 'pipe', 'inherit'] });
+    let bff;
+    let output = '';
+    let startupTimeout;
+    try {
+      const upstream = await new Promise((resolve, reject) => {
+        startupTimeout = setTimeout(() => reject(new Error('Rust API did not start within 15 seconds')), 15000);
+        api.once('error', reject);
+        api.once('exit', (code, signal) => reject(new Error(`Rust API exited during startup: ${code ?? signal}`)));
+        api.stdout.on('data', (chunk) => {
+          output += chunk;
+          const match = output.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
+          if (match) resolve(match[1]);
+        });
+      });
+      bff = createBffServer({ rustApiUrl: upstream }).server;
+      bff.listen(0, '127.0.0.1');
+      await once(bff, 'listening');
+      const base = `http://127.0.0.1:${bff.address().port}`;
+      assert.equal((await requestJson(base, '/healthz')).status, 200);
+      await fn(base);
+    } finally {
+      clearTimeout(startupTimeout);
+      if (bff?.listening) await new Promise((resolve) => bff.close(resolve));
+      if (api.pid && api.exitCode === null && api.signalCode === null) {
+        const done = once(api, 'exit');
+        api.kill();
+        await done;
+      }
+    }
+  }
+
+  await withApi(async (base) => {
+    assert.equal((await requestJson(base, '/v1/earns', { method: 'POST', body: earn })).status, 401);
+    const posted = await requestJson(base, '/v1/earns', {
+      method: 'POST', headers: { ...headers, 'X-Debug-Tx-Time': '1' }, body: earn
+    });
+    assert.equal(posted.status, 200);
+    assert.equal(posted.body.available_balance, 123);
+    assert.equal(posted.body.idempotent_replay, false);
+    assert.ok(posted.body.lots[0].earned_at >= now);
+  });
+  await withApi(async (base) => {
+    const persisted = await requestJson(base, `/v1/wallets/${id}`, { headers });
+    assert.equal(persisted.status, 200);
+    assert.equal(persisted.body.wallet.available_balance, 123);
+    assert.equal(persisted.body.wallet.wallet_seq, 1);
+    const tx = await requestJson(base, `/v1/transactions/${id}`, { headers });
+    assert.equal(tx.status, 200);
+    assert.equal(tx.body.tx_id, id);
+    const replay = await requestJson(base, '/v1/earns', { method: 'POST', headers, body: earn });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.idempotent_replay, true);
+    const changed = await requestJson(base, '/v1/earns', {
+      method: 'POST', headers, body: { ...earn, expires_epoch: earn.expires_epoch + 1 }
+    });
+    assert.equal(changed.status, 409);
+    assert.equal(changed.body.error_code, 'IDEMPOTENCY_CONFLICT');
+  });
+  console.log('[PASS] Production BFF -> Rust process -> PostgreSQL, including API restart');
+}
+
 function assertAll5LeanInvariants(invariants, contextLabel) {
   assert.ok(invariants, `[${contextLabel}] invariants object must be present`);
   assert.equal(invariants.lot_conservation_and_nonneg, true, `[${contextLabel}] Invariant 1 (lot_conservation_and_nonneg) failed`);
@@ -51,7 +145,7 @@ async function runE2ETests() {
   let server = null;
   let baseUrl = process.env.BFF_BASE_URL ? process.env.BFF_BASE_URL.replace(/\/+$/, '') : '';
   if (!baseUrl) {
-    const created = createBffServer({ rustApiUrl: null });
+    const created = createDemoBffServer();
     server = created.server;
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -452,7 +546,7 @@ async function runE2ETests() {
       'PRIV_AUDIT access must return an Azure Confidential Ledger receipt'
     );
     console.log(
-      '[PASS] 5. Verified PostgreSQL Anonymizer PII Masking (CS_OPERATOR) vs Key Vault AEAD Decryption + Confidential Ledger Receipt (PRIV_AUDIT)'
+      '[PASS] 5. Verified the demo masking, decrypt and receipt contract responses'
     );
 
     // -------------------------------------------------------------------------
@@ -493,7 +587,7 @@ async function runE2ETests() {
     assert.ok(qrResp.body.token.startsWith('OTQ1.'));
 
     console.log(
-      '[PASS] 6. Verified Grounded AI CS Draft (pg_diskann citations), 128-Shard Fabric Sim, and 60s HMAC QR Token'
+      '[PASS] 6. Verified demo CS draft, Fabric simulation, and QR response shapes'
     );
 
     // -------------------------------------------------------------------------
@@ -520,10 +614,17 @@ async function runE2ETests() {
 
     // 7b. Fault injection against Production BFF (when running local BFF test suite)
     if (server) {
+      assert.throws(() => createBffServer({ rustApiUrl: '' }), /RUST_API_URL/);
       let faultBehavior = 'hang';
+      let lastUpstreamHeaders;
       const mockUpstream = http.createServer((req, res) => {
         if (faultBehavior === 'hang') {
           // Intentionally do not respond so BFF proxy times out
+          return;
+        }
+        if (faultBehavior === 'partial-body') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write('{');
           return;
         }
         if (faultBehavior === 'http500') {
@@ -531,6 +632,7 @@ async function runE2ETests() {
           res.end(JSON.stringify({ status: 'ERROR', error_code: 'INTERNAL_DB_FAILURE' }));
           return;
         }
+        lastUpstreamHeaders = req.headers;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'OK' }));
       });
@@ -538,19 +640,22 @@ async function runE2ETests() {
       const upstreamPort = mockUpstream.address().port;
 
       const prodCreated = createBffServer({
-        mode: 'production',
         rustApiUrl: `http://127.0.0.1:${upstreamPort}`,
         proxyTimeoutMs: 120
       });
       const prodServer = prodCreated.server;
-      const prodEngine = prodCreated.engine;
       await new Promise((resolve) => prodServer.listen(0, '127.0.0.1', resolve));
       const prodBaseUrl = `http://127.0.0.1:${prodServer.address().port}`;
 
       try {
-        const beforeWallet = prodEngine.getWalletView('tenant-retail-a', 'w-demo-01');
-        const beforeSeq = beforeWallet.wallet.wallet_seq;
-        const beforeBal = beforeWallet.wallet.available_balance;
+        faultBehavior = 'ok';
+        const authResp = await requestJson(prodBaseUrl, '/v1/wallets/w-demo-01', {
+          headers: { Authorization: 'Bearer test-token', 'X-Actor-Id': 'untrusted-actor', 'X-Debug-Tx-Time': '500' }
+        });
+        assert.equal(authResp.status, 200);
+        assert.equal(lastUpstreamHeaders.authorization, 'Bearer test-token');
+        assert.equal(lastUpstreamHeaders['x-actor-id'], undefined);
+        assert.equal(lastUpstreamHeaders['x-debug-tx-time'], undefined);
 
         // Case 1: Upstream hangs/times out -> 504 UPSTREAM_OUTCOME_UNKNOWN, zero JS ledger mutation
         faultBehavior = 'hang';
@@ -567,6 +672,11 @@ async function runE2ETests() {
         assert.equal(timeoutResp.body.retry_safe_with_same_idempotency_key, true);
         assert.equal(timeoutResp.body.idempotency_key, 'fault-timeout-key-01');
         assert.equal(timeoutResp.headers.get('x-bff-engine'), 'rust-api-proxy-error');
+
+        faultBehavior = 'partial-body';
+        const partial = await requestJson(prodBaseUrl, '/v1/wallets/w-demo-01');
+        assert.equal(partial.status, 504);
+        assert.equal(partial.body.retry_safe_with_same_idempotency_key, false);
 
         // Case 2: Upstream returns HTTP 500 -> 500 passed through, zero JS ledger mutation
         faultBehavior = 'http500';
@@ -592,7 +702,10 @@ async function runE2ETests() {
         assert.equal(demoBlockedResp.body.error_code, 'DEMO_ENDPOINT_DISABLED_IN_PRODUCTION');
 
         // Case 4: Close upstream server so connection is refused -> 502 UPSTREAM_RUST_API_UNAVAILABLE, zero JS ledger mutation
-        await new Promise((resolve) => mockUpstream.close(resolve));
+        await new Promise((resolve) => {
+          mockUpstream.close(resolve);
+          mockUpstream.closeAllConnections();
+        });
         const connRefusedResp = await requestJson(prodBaseUrl, '/v1/earns', {
           method: 'POST',
           headers: {
@@ -606,14 +719,13 @@ async function runE2ETests() {
         assert.equal(connRefusedResp.body.retry_safe_with_same_idempotency_key, true);
         assert.equal(connRefusedResp.headers.get('x-bff-engine'), 'rust-api-proxy-error');
 
-        // Confirm JS demo engine state was NEVER mutated during any of the upstream failures
-        const afterWallet = prodEngine.getWalletView('tenant-retail-a', 'w-demo-01');
-        assert.equal(afterWallet.wallet.wallet_seq, beforeSeq, 'JS engine wallet_seq must not mutate in production proxy mode');
-        assert.equal(afterWallet.wallet.available_balance, beforeBal, 'JS engine available_balance must not mutate in production proxy mode');
       } finally {
         await new Promise((resolve) => prodServer.close(resolve));
         if (mockUpstream.listening) {
-          await new Promise((resolve) => mockUpstream.close(resolve));
+          await new Promise((resolve) => {
+            mockUpstream.close(resolve);
+            mockUpstream.closeAllConnections();
+          });
         }
       }
     }
@@ -621,7 +733,7 @@ async function runE2ETests() {
       '[PASS] 7. Verified 409 IDEMPOTENCY_CONFLICT and Production BFF No-Silent-Fallback Fault Injection (502/504/500/403)'
     );
     console.log('================================================================================');
-    console.log(' ALL E2E TESTS AND ALL 5 LEAN 4 FORMAL INVARIANTS PASSED SUCCESSFULLY!');
+    console.log(' DEMO CONTRACT CHECKS AND LOCAL PRODUCTION PROXY FAULT CHECKS PASSED');
     console.log('================================================================================');
   } finally {
     if (server) {
@@ -630,7 +742,10 @@ async function runE2ETests() {
   }
 }
 
-runE2ETests().catch((err) => {
+const run = process.env.LEDGER_E2E_API_BINARY
+  ? runProductionPersistenceTest(process.env.LEDGER_E2E_API_BINARY, process.env.LEDGER_E2E_PG_DSN)
+  : runE2ETests();
+run.catch((err) => {
   console.error('[FAIL] E2E Test Suite failed:', err);
   process.exitCode = 1;
 });

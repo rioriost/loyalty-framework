@@ -1,7 +1,56 @@
-use crate::ApiError;
-use loyalty_core::{StepOutput, TraceCommand, TraceInput, TraceOutput};
+use crate::{ApiError, ReviewCase, WalletSummaryDto};
+use deadpool_postgres::{Manager, Pool, Runtime, Transaction};
+use loyalty_core::{
+    LotSnapshot, StepOutput, TraceCommand, TraceInput, TraceOutput, TransactionRecord,
+};
+use postgres_native_tls::MakeTlsConnector;
 use serde::{Deserialize, Serialize};
-use tokio_postgres::NoTls;
+use tokio_postgres::IsolationLevel;
+
+#[derive(Deserialize)]
+pub(crate) struct PostedCommand {
+    #[serde(flatten)]
+    pub step: StepOutput,
+    pub transaction: Option<TransactionRecord>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AdjustmentAudit<'a> {
+    pub actor_id: &'a str,
+    pub approver_id: &'a str,
+    pub adjustment_reason: &'a str,
+}
+
+pub(crate) struct StoredWallet {
+    pub summary: WalletSummaryDto,
+    pub lots: Vec<LotSnapshot>,
+    pub transactions: Vec<TransactionRecord>,
+}
+
+fn database_error(context: &str, error: impl std::fmt::Display) -> ApiError {
+    eprintln!("{context}: {error}");
+    ApiError::DatabaseUnavailable
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, ApiError> {
+    serde_json::from_str(value).map_err(|error| database_error("Invalid DB response", error))
+}
+
+async fn enter_tenant(tx: &Transaction<'_>, tenant_id: &str) -> Result<(), ApiError> {
+    if tenant_id.trim().is_empty() {
+        return Err(ApiError::MissingTenantContext);
+    }
+    tx.batch_execute("SET LOCAL ROLE loyalty_app_role")
+        .await
+        .map_err(|error| database_error("Set DB role", error))?;
+    tx.query_one(
+        "SELECT set_config('app.tenant_id', $1, true)",
+        &[&tenant_id],
+    )
+    .await
+    .map_err(|error| database_error("Set DB tenant context", error))?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RlsLiveVerificationReport {
@@ -27,30 +76,60 @@ impl RlsLiveVerificationReport {
 /// - `SELECT set_config('app.tenant_id', $1, true)` per transaction (Fail-Closed when unset)
 /// - `SELECT ... FROM loyalty.wallet ... FOR UPDATE` row-level locking via `loyalty.exec_single_command_pg`
 /// - `IDEMPOTENCY_CONFLICT` detection on same `Idempotency-Key` with mutated payload
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PostgresLedgerRepository {
-    dsn: String,
+    pool: Pool,
 }
 
 impl PostgresLedgerRepository {
-    pub fn new(dsn: impl Into<String>) -> Self {
-        Self { dsn: dsn.into() }
+    pub fn new(dsn: &str) -> anyhow::Result<Self> {
+        let config = dsn.parse::<tokio_postgres::Config>()?;
+        let tls = MakeTlsConnector::new(native_tls::TlsConnector::new()?);
+        let pool = Pool::builder(Manager::new(config, tls))
+            .runtime(Runtime::Tokio1)
+            .max_size(32)
+            .wait_timeout(Some(std::time::Duration::from_secs(5)))
+            .build()?;
+        Ok(Self { pool })
     }
 
-    pub fn dsn(&self) -> &str {
-        &self.dsn
-    }
-
-    async fn connect(&self) -> Result<tokio_postgres::Client, ApiError> {
-        let (client, connection) = tokio_postgres::connect(&self.dsn, NoTls)
+    async fn connect(&self) -> Result<deadpool_postgres::Object, ApiError> {
+        self.pool
+            .get()
             .await
-            .map_err(|e| ApiError::BadRequest(format!("PostgreSQL connection error: {e}")))?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        Ok(client)
+            .map_err(|error| database_error("Get DB connection", error))
     }
 
+    pub async fn check_ready(&self) -> Result<(), ApiError> {
+        let mut client = self.connect().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|error| database_error("Begin DB readiness check", error))?;
+        enter_tenant(&tx, "__readiness__").await?;
+        let row = tx
+            .query_one(
+                "SELECT current_setting('server_version_num')::integer >= 170000
+                   AND COALESCE(has_function_privilege(to_regprocedure('loyalty.post_wallet_command(text,text,jsonb)'), 'EXECUTE'), false)
+                   AND COALESCE(has_table_privilege(to_regclass('loyalty.transaction_record'), 'SELECT'), false)
+                   AND NOT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)",
+                &[],
+            )
+            .await
+            .map_err(|error| database_error("Check ledger schema", error))?;
+        tx.rollback()
+            .await
+            .map_err(|error| database_error("End DB readiness check", error))?;
+        if !row.get::<_, bool>(0) {
+            return Err(database_error(
+                "Check ledger schema",
+                "PostgreSQL 17+ and migration 006 are required",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     /// Resets a specific `(tenant_id, wallet_id)` slice in PostgreSQL for deterministic test/trace runs.
     pub async fn reset_wallet(&self, tenant_id: &str, wallet_id: &str) -> Result<(), ApiError> {
         let tid = tenant_id.trim();
@@ -70,6 +149,17 @@ impl PostgresLedgerRepository {
             .await
             .map_err(|e| ApiError::BadRequest(format!("set_config failed: {e}")))?;
 
+        tx.batch_execute("RESET ROLE")
+            .await
+            .map_err(|error| database_error("Use test administrator for cleanup", error))?;
+        for table in ["outbox", "ledger_tx", "review_case"] {
+            tx.execute(
+                &format!("DELETE FROM loyalty.{table} WHERE tenant_id = $1 AND wallet_id = $2"),
+                &[&tid, &wallet_id],
+            )
+            .await
+            .map_err(|error| database_error("Reset ledger test wallet", error))?;
+        }
         tx.execute(
             "DELETE FROM loyalty.lot_entry WHERE tenant_id = $1 AND wallet_id = $2",
             &[&tid, &wallet_id],
@@ -115,56 +205,202 @@ impl PostgresLedgerRepository {
 
     /// Executes a single `TraceCommand` transactionally against PostgreSQL 17 under `loyalty_app_role`
     /// with `SET LOCAL app.tenant_id` and per-wallet `SELECT ... FOR UPDATE`.
-    pub async fn execute_command(
+    pub(crate) async fn execute_command(
         &self,
         tenant_id: &str,
         wallet_id: &str,
         cmd: &TraceCommand,
-    ) -> Result<StepOutput, ApiError> {
-        let tid = tenant_id.trim();
-        if tid.is_empty() {
-            return Err(ApiError::MissingTenantContext);
-        }
-
+        audit: Option<AdjustmentAudit<'_>>,
+    ) -> Result<PostedCommand, ApiError> {
         let mut client = self.connect().await?;
         let tx = client
             .transaction()
             .await
-            .map_err(|e| ApiError::BadRequest(format!("begin tx failed: {e}")))?;
-
-        tx.batch_execute("SET LOCAL ROLE loyalty_app_role;")
+            .map_err(|error| database_error("Begin write", error))?;
+        enter_tenant(&tx, tenant_id).await?;
+        #[derive(Serialize)]
+        struct Command<'a> {
+            #[serde(flatten)]
+            command: &'a TraceCommand,
+            #[serde(flatten)]
+            audit: Option<AdjustmentAudit<'a>>,
+        }
+        let cmd_json = serde_json::to_string(&Command {
+            command: cmd,
+            audit,
+        })
+        .map_err(|error| database_error("Serialize command", error))?;
+        let stmt = tx
+            .prepare_cached("SELECT loyalty.post_wallet_command($1, $2, $3::text::jsonb)::text")
             .await
-            .map_err(|e| ApiError::BadRequest(format!("SET LOCAL ROLE failed: {e}")))?;
-        tx.query_one("SELECT set_config('app.tenant_id', $1, true)", &[&tid])
-            .await
-            .map_err(|e| ApiError::BadRequest(format!("set_config app.tenant_id failed: {e}")))?;
-
-        let cmd_json = serde_json::to_string(cmd)
-            .map_err(|e| ApiError::BadRequest(format!("serialize command failed: {e}")))?;
-
+            .map_err(|error| database_error("Prepare ledger write", error))?;
         let row = tx
+            .query_one(&stmt, &[&tenant_id, &wallet_id, &cmd_json])
+            .await
+            .map_err(
+                |error| match error.code().map(tokio_postgres::error::SqlState::code) {
+                    Some("42501") => ApiError::MissingTenantContext,
+                    Some("L0001") => ApiError::LedgerConflict("IDEMPOTENCY_CONFLICT"),
+                    Some("L0002") => ApiError::LedgerConflict("IDEMPOTENCY_RECEIPT_EXPIRED"),
+                    Some("L0003") => ApiError::LedgerConflict("DUPLICATE_TRANSACTION_ID"),
+                    Some("L0004") => ApiError::LedgerConflict("CAMPAIGN_NOT_ACTIVE"),
+                    Some("L0005") => ApiError::LedgerConflict("CAMPAIGN_BUDGET_EXHAUSTED"),
+                    Some("L0006") => ApiError::LedgerConflict("DUPLICATE_LOT_ID"),
+                    Some("L0007") => ApiError::LedgerConflict("LOT_NOT_FOUND"),
+                    Some("22003") => ApiError::LedgerConflict("POINTS_OUT_OF_RANGE"),
+                    _ => database_error("Execute ledger write", error),
+                },
+            )?;
+        let output = decode(row.get(0))?;
+        tx.commit().await.map_err(|error| {
+            eprintln!("Commit ledger write: {error}");
+            ApiError::DatabaseOutcomeUnknown
+        })?;
+        Ok(output)
+    }
+
+    pub(crate) async fn wallet(
+        &self,
+        tenant_id: &str,
+        wallet_id: &str,
+    ) -> Result<StoredWallet, ApiError> {
+        let mut client = self.connect().await?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(|error| database_error("Begin wallet snapshot", error))?;
+        enter_tenant(&tx, tenant_id).await?;
+        let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&tenant_id, &wallet_id];
+        let row = tx.query_opt("SELECT to_jsonb(w)::text FROM loyalty.wallet w WHERE tenant_id = $1 AND wallet_id = $2", args)
+            .await.map_err(|error| database_error("Read wallet", error))?
+            .ok_or_else(|| ApiError::NotFound(format!("wallet {wallet_id}")))?;
+        let summary = decode(row.get(0))?;
+        let lots = tx.query_one(
+            "SELECT COALESCE(jsonb_agg(jsonb_build_object('lot_id', lot_id, 'earned_at', earned_epoch,
+                    'expires_at', expires_epoch, 'initial_points', initial_points,
+                    'remaining_points', remaining_points, 'expired_points', expired_points) ORDER BY lot_id), '[]')::text
+               FROM loyalty.point_lot WHERE tenant_id = $1 AND wallet_id = $2",
+            args,
+        ).await.map_err(|error| database_error("Read wallet lots", error))?;
+        let transactions = tx
             .query_one(
-                "SELECT loyalty.exec_single_command_pg($1, $2, $3::text::jsonb)::text",
-                &[&tid, &wallet_id, &cmd_json],
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.wallet_seq), '[]')::text
+             FROM (SELECT * FROM loyalty.transaction_record WHERE tenant_id = $1 AND wallet_id = $2
+                   ORDER BY wallet_seq DESC LIMIT 50) t",
+                args,
             )
             .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.contains("RLS_FAIL_CLOSED") || msg.contains("row-level security") {
-                    ApiError::MissingTenantContext
-                } else {
-                    ApiError::BadRequest(format!("exec_single_command_pg failed: {e}"))
-                }
-            })?;
-
-        let out_str: String = row.get(0);
+            .map_err(|error| database_error("Read wallet history", error))?;
+        let out = StoredWallet {
+            summary,
+            lots: decode(lots.get(0))?,
+            transactions: decode(transactions.get(0))?,
+        };
         tx.commit()
             .await
-            .map_err(|e| ApiError::BadRequest(format!("commit tx failed: {e}")))?;
+            .map_err(|error| database_error("End wallet snapshot", error))?;
+        Ok(out)
+    }
 
-        let step_out: StepOutput = serde_json::from_str(&out_str)
-            .map_err(|e| ApiError::BadRequest(format!("parse StepOutput JSON failed: {e}")))?;
-        Ok(step_out)
+    #[cfg(test)]
+    pub(crate) async fn audit_counts(&self, tenant: &str, wallet: &str) -> (i64, i64, i64) {
+        let mut client = self.connect().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        enter_tenant(&tx, tenant).await.unwrap();
+        let row = tx.query_one(
+            "SELECT (SELECT count(*) FROM loyalty.ledger_tx WHERE tenant_id = $1 AND wallet_id = $2),
+                    (SELECT count(*) FROM loyalty.outbox WHERE tenant_id = $1 AND wallet_id = $2),
+                    (SELECT count(*) FROM loyalty.lot_entry WHERE tenant_id = $1 AND wallet_id = $2)",
+            &[&tenant, &wallet],
+        ).await.unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    }
+
+    pub(crate) async fn transaction(
+        &self,
+        tenant_id: &str,
+        tx_id: &str,
+    ) -> Result<TransactionRecord, ApiError> {
+        let mut client = self.connect().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|error| database_error("Begin transaction lookup", error))?;
+        enter_tenant(&tx, tenant_id).await?;
+        let row = tx.query_opt(
+            "SELECT to_jsonb(t)::text FROM loyalty.transaction_record t WHERE tenant_id = $1 AND tx_id = $2",
+            &[&tenant_id, &tx_id],
+        ).await.map_err(|error| database_error("Read transaction", error))?
+            .ok_or_else(|| ApiError::NotFound(format!("transaction {tx_id}")))?;
+        let out = decode(row.get(0))?;
+        tx.commit()
+            .await
+            .map_err(|error| database_error("End transaction lookup", error))?;
+        Ok(out)
+    }
+
+    pub(crate) async fn reviews(&self, tenant_id: &str) -> Result<Vec<ReviewCase>, ApiError> {
+        let mut client = self.connect().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|error| database_error("Begin review list", error))?;
+        enter_tenant(&tx, tenant_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY created_at, case_id), '[]')::text
+               FROM loyalty.review_case r WHERE tenant_id = $1",
+                &[&tenant_id],
+            )
+            .await
+            .map_err(|error| database_error("Read review cases", error))?;
+        let out = decode(row.get(0))?;
+        tx.commit()
+            .await
+            .map_err(|error| database_error("End review list", error))?;
+        Ok(out)
+    }
+
+    pub(crate) async fn resolve_review(
+        &self,
+        tenant_id: &str,
+        case_id: &str,
+        resolution: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<ReviewCase, ApiError> {
+        let mut client = self.connect().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|error| database_error("Begin review resolution", error))?;
+        enter_tenant(&tx, tenant_id).await?;
+        let row = tx.query_opt(
+            "SELECT w.wallet_id FROM loyalty.wallet w JOIN loyalty.review_case r USING (tenant_id, wallet_id)
+              WHERE r.tenant_id = $1 AND r.case_id = $2 FOR UPDATE OF w",
+            &[&tenant_id, &case_id],
+        ).await.map_err(|error| database_error("Lock review wallet", error))?
+            .ok_or_else(|| ApiError::NotFound(format!("review case {case_id}")))?;
+        let wallet_id: &str = row.get(0);
+        let row = tx.query_opt(
+            "UPDATE loyalty.review_case AS r SET status = $3, resolved_by = $4, resolution_note = $5, resolved_at = now()
+              WHERE tenant_id = $1 AND case_id = $2 AND status = 'OPEN' RETURNING to_jsonb(r)::text",
+            &[&tenant_id, &case_id, &resolution, &actor, &note],
+        ).await.map_err(|error| database_error("Resolve review case", error))?
+            .ok_or_else(|| ApiError::Conflict(format!("review case {case_id} is already resolved")))?;
+        let out: ReviewCase = decode(row.get(0))?;
+        if matches!(resolution, "WAIVED" | "RECOVERED") {
+            tx.execute("UPDATE loyalty.wallet SET review_debt_total = review_debt_total - $3 WHERE tenant_id = $1 AND wallet_id = $2",
+                &[&tenant_id, &wallet_id, &out.shortfall_points])
+                .await.map_err(|error| database_error("Resolve wallet debt", error))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|error| database_error("Commit review resolution", error))?;
+        Ok(out)
     }
 
     /// Evaluates a full `TraceInput` directly in PostgreSQL via `loyalty.eval_trace_pg`.

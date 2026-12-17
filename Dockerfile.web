@@ -1,7 +1,10 @@
 FROM node:22-slim
 WORKDIR /app
-COPY contracts ./contracts
-COPY web ./web
+COPY web/index.html ./web/index.html
+COPY web/control-plane ./web/control-plane
+COPY web/tenant-admin ./web/tenant-admin
+COPY web/member-app ./web/member-app
+COPY web/bff/server.mjs web/bff/static.mjs ./web/bff/
 USER node
 ENV NODE_ENV=production
 ENV PORT=8080
