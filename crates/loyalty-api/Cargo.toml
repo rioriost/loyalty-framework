@@ -17,7 +17,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 deadpool-postgres = "0.14"
-jsonwebtoken = { version = "9.3", default-features = false }
+jsonwebtoken = { version = "10.3.0", default-features = false, features = ["aws_lc_rs"] }
 native-tls = "0.2"
 postgres-native-tls = "0.5"
 
