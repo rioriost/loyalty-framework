@@ -29,6 +29,8 @@ CREATE DATABASE loyalty_stage;
 \ir ../../db/migrations/005_pg_trace_oracle.sql
 \ir ../../db/migrations/006_persistent_ledger.sql
 \ir ../../db/migrations/007_outbox_relay.sql
+\ir ../../db/migrations/008_pii_role_separation.sql
+\ir ../../db/migrations/009_partition_access.sql
 
 BEGIN;
 CREATE ROLE loyalty_stage_api LOGIN NOINHERIT NOBYPASSRLS;
