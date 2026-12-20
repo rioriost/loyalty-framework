@@ -47,9 +47,14 @@ def verify_main_protection(protection):
                        for check in checks["checks"])):
         raise ValueError(f"main must require the up-to-date {CHECK} check from GitHub Actions")
     reviews = protection.get("required_pull_request_reviews")
-    approvals = reviews.get("required_approving_review_count") if isinstance(reviews, dict) else None
-    if type(approvals) is not int or not 1 <= approvals <= 6 or reviews.get("dismiss_stale_reviews") is not True:
-        raise ValueError("main must require PR approval and dismiss stale approvals")
+    if not isinstance(reviews, dict):
+        raise ValueError("main must require a pull request before merging")
+    approvals = reviews.get("required_approving_review_count")
+    if type(approvals) is not int or not 0 <= approvals <= 6:
+        raise ValueError("main must explicitly set the required PR approval count to an integer from 0 to 6")
+    dismiss_stale = reviews.get("dismiss_stale_reviews")
+    if type(dismiss_stale) is not bool or (approvals > 0 and not dismiss_stale):
+        raise ValueError("main must report stale approval dismissal and enable it when approvals are required")
     bypass = reviews.get("bypass_pull_request_allowances", {})
     if (not isinstance(bypass, dict) or bypass.keys() - {"apps", "teams", "users"}
             or any(actors != [] for actors in bypass.values())):
@@ -63,7 +68,7 @@ def verify_main_protection(protection):
         "required_status_checks": {"strict": True, "checks": [{"context": CHECK, "app_id": GITHUB_ACTIONS_APP_ID}]},
         "required_pull_request_reviews": {
             "required_approving_review_count": approvals,
-            "dismiss_stale_reviews": True,
+            "dismiss_stale_reviews": dismiss_stale,
             "bypass_pull_request_allowances": {},
         },
         **{key: {"enabled": enabled} for key, enabled in settings.items()},

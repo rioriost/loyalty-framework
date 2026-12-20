@@ -24,7 +24,7 @@ Before release packaging, a repository administrator must configure a
 [classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule)
 for `main` in **Settings → Branches**:
 
-- Require a pull request with at least one approval; dismiss stale approvals on new commits and leave the PR bypass list empty.
+- Keep **Require a pull request before merging** enabled and leave the PR bypass list empty. **Require approvals** may be disabled, but the classic protection API must still return an explicit approval count of `0` in the PR policy. If approvals are required, enable **Dismiss stale pull request approvals when new commits are pushed**.
 - Require the `Lean release gate` status check from **GitHub Actions** (app ID `15368`) and require branches to be up to date before merging. If the check is not selectable yet, run the canonical CI on the candidate PR first. That PR run registers the check but is not release evidence.
 - Enable **Do not allow bypassing the above settings**. Do not allow force pushes or branch deletion.
 

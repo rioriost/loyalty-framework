@@ -77,7 +77,6 @@ class ReleaseSourceGateTests(unittest.TestCase):
             ("required_status_checks", {"strict": False}),
             ("required_status_checks", {"checks": [{"context": "Lean release gate", "app_id": None}]}),
             ("required_status_checks", {"checks": [{"context": "Other check", "app_id": 15368}]}),
-            ("required_pull_request_reviews", {"required_approving_review_count": 0}),
             ("required_pull_request_reviews", {"dismiss_stale_reviews": False}),
             ("required_pull_request_reviews", {"bypass_pull_request_allowances": {"apps": [{"id": 1}]}}),
             ("enforce_admins", {"enabled": False}),
@@ -88,6 +87,42 @@ class ReleaseSourceGateTests(unittest.TestCase):
                 protection = deepcopy(CLASSIC_PROTECTION)
                 protection[setting].update(change)
                 gate.verify_main_protection(protection)
+
+    def test_accepts_explicit_review_counts_at_policy_boundaries(self):
+        for approvals, dismiss_stale in ((0, False), (0, True), (6, True)):
+            with self.subTest(approvals=approvals, dismiss_stale=dismiss_stale):
+                protection = deepcopy(CLASSIC_PROTECTION)
+                protection["required_pull_request_reviews"].update(
+                    required_approving_review_count=approvals, dismiss_stale_reviews=dismiss_stale,
+                )
+                normalized = gate.verify_main_protection(protection)
+                self.assertEqual(normalized["required_pull_request_reviews"], {
+                    "required_approving_review_count": approvals,
+                    "dismiss_stale_reviews": dismiss_stale,
+                    "bypass_pull_request_allowances": {},
+                })
+                receipt = {
+                    "github_run_id": 42, "github_run_attempt": 2, "conformance": self.evidence,
+                    "main_branch_protection": normalized,
+                    "main_branch_lineage": {"tip_sha": self.tip, "merge_base_sha": self.sha},
+                }
+                self.assertEqual(gate.verify_source_receipt(receipt, self.sha), (42, 2))
+
+    def test_rejects_missing_or_invalid_pull_request_policy(self):
+        protection = dict(CLASSIC_PROTECTION)
+        del protection["required_pull_request_reviews"]
+        with self.assertRaises(ValueError):
+            gate.verify_main_protection(protection)
+        zero_reviews = {"required_approving_review_count": 0, "dismiss_stale_reviews": False}
+        for reviews in (
+            None, [], {"dismiss_stale_reviews": False}, {"required_approving_review_count": 0},
+            *({**zero_reviews, "required_approving_review_count": count} for count in (None, False, "0", 0.0, -1, 7)),
+            {**zero_reviews, "dismiss_stale_reviews": None},
+            {**zero_reviews, "dismiss_stale_reviews": 0},
+            {**zero_reviews, "bypass_pull_request_allowances": {"users": [{"id": 1}]}},
+        ):
+            with self.subTest(reviews=reviews), self.assertRaises(ValueError):
+                gate.verify_main_protection({**protection, "required_pull_request_reviews": reviews})
 
     def test_protected_main_tip_does_not_require_a_comparison(self):
         branch = {**self.main_branch, "commit": {"sha": self.sha}}
@@ -134,16 +169,23 @@ class ReleaseSourceGateTests(unittest.TestCase):
         fail = subprocess.CalledProcessError(1, ["gh"], stderr="Branch not protected (HTTP 404)")
         changed = deepcopy(CLASSIC_PROTECTION)
         changed["required_pull_request_reviews"]["required_approving_review_count"] = 2
+        zero = deepcopy(CLASSIC_PROTECTION)
+        zero["required_pull_request_reviews"]["required_approving_review_count"] = 0
+        zero_no_dismissal = deepcopy(zero)
+        zero_no_dismissal["required_pull_request_reviews"]["dismiss_stale_reviews"] = False
 
         def download(*args):
             (Path(args[-1]) / "lean-release-conformance.json").write_text(json.dumps(self.evidence))
 
-        for final_protection, reason in ((fail, "Cannot read classic main branch protection"),
-                                         (changed, "Main branch protection changed")):
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+        for initial, final, reason in (
+            (CLASSIC_PROTECTION, fail, "Cannot read classic main branch protection"),
+            (CLASSIC_PROTECTION, changed, "Main branch protection changed"),
+            (zero, zero_no_dismissal, "Main branch protection changed"),
+        ):
+            with self.subTest(final=final), tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "retained.json"
-                responses = [CLASSIC_PROTECTION, self.hosted_run, self.jobs, self.hosted_run,
-                             self.main_branch, self.main_comparison, final_protection]
+                responses = [initial, self.hosted_run, self.jobs, self.hosted_run,
+                             self.main_branch, self.main_comparison, final]
                 with patch.object(gate, "clean_revision", return_value=self.sha), \
                         patch.object(gate, "api", side_effect=responses), \
                         patch.object(gate, "command", side_effect=download), \
