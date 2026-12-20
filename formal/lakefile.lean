@@ -7,6 +7,7 @@ package «loyalty-spec» where
 @[default_target]
 lean_lib «LoyaltySpec» where
   -- Core specification and machine-checked theorems
+  roots := #[`LoyaltySpec, `LoyaltySpec.ReleaseProofs]
 
 @[default_target]
 lean_exe «loyalty-oracle» where
