@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { createBffServer } from '../bff/server.mjs';
 import { createDemoBffServer } from '../bff/demo-server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
+const exec = promisify(execFile);
 
 async function requestJson(baseUrl, urlPath, { method = 'GET', headers = {}, body = null } = {}) {
   const init = {
@@ -42,7 +47,8 @@ async function requestJson(baseUrl, urlPath, { method = 'GET', headers = {}, bod
 async function runProductionPersistenceTest(binary, dsn) {
   assert.ok(dsn, 'LEDGER_E2E_PG_DSN must point to a disposable migrated database');
   const secret = 'ci-only-production-http-test-key-32-bytes';
-  const tenant = 'tenant-retail-a';
+  const runId = `e2e-${randomUUID()}`;
+  const tenant = `outbox-${runId}`;
   const settings = {
     ...process.env,
     PG_DSN: dsn,
@@ -61,7 +67,7 @@ async function runProductionPersistenceTest(binary, dsn) {
     sub: 'e2e-principal', tenant_id: tenant, roles: ['loyalty.read', 'loyalty.write']
   })}`;
   const auth = `Bearer ${claims}.${createHmac('sha256', secret).update(claims).digest('base64url')}`;
-  const id = `http-e2e-${randomUUID()}`;
+  const id = `bench-stamp-${runId}-live-0`;
   const earn = { wallet_id: id, lot_id: id, tx_id: id, points: 123, expires_epoch: now + 3600 };
   const headers = { Authorization: auth, 'Idempotency-Key': id };
 
@@ -126,6 +132,127 @@ async function runProductionPersistenceTest(binary, dsn) {
     assert.equal(changed.body.error_code, 'IDEMPOTENCY_CONFLICT');
   });
   console.log('[PASS] Production BFF -> Rust process -> PostgreSQL, including API restart');
+  if (process.env.OUTBOX_E2E_WORKER_BINARY) {
+    await verifyProductionOutbox({ tenant, runId, id, dsn });
+  }
+}
+
+async function verifyProductionOutbox({ tenant, runId, id, dsn }) {
+  const workerDsn = process.env.OUTBOX_E2E_PG_DSN;
+  assert.ok(workerDsn, 'OUTBOX_E2E_PG_DSN must be a dedicated Outbox login in the disposable test DB');
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'loyalty-outbox-e2e-'));
+  const certificate = 'receiver.pem';
+  const key = 'receiver.key';
+  const ca = 'ca.pem';
+  const token = randomUUID();
+  let server;
+  let worker;
+  let deliveryDeadline;
+
+  async function gate() {
+    try {
+      const { stdout } = await exec('psql', [
+        dsn, '-X', '-v', `tenant_id=${tenant}`, '-v', `load_run_id=${runId}`,
+        '-v', 'expected_writes=1', '-f', path.join(REPO_ROOT, 'tests/load/verify_outbox_slo.sql')
+      ], { timeout: 3000 });
+      return { passed: true, output: stdout };
+    } catch (error) {
+      if (error.code !== 3 || !error.stderr.includes('Outbox SLO failed')) throw error;
+      return { passed: false, output: error.stdout };
+    }
+  }
+
+  try {
+    const openssl = (args) => exec('openssl', args, { cwd: scratch, timeout: 10000 });
+    await openssl(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=Loyalty Outbox E2E CA', '-addext', 'basicConstraints=critical,CA:TRUE',
+      '-keyout', 'ca.key', '-out', ca]);
+    await openssl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj',
+      '/CN=localhost', '-keyout', key, '-out', 'receiver.csr']);
+    await fs.writeFile(path.join(scratch, 'receiver.ext'),
+      'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n');
+    await openssl(['x509', '-req', '-in', 'receiver.csr', '-CA', ca, '-CAkey', 'ca.key',
+      '-CAcreateserial', '-days', '1', '-extfile', 'receiver.ext', '-out', certificate]);
+    const [cert, privateKey] = await Promise.all([certificate, key].map((file) => fs.readFile(path.join(scratch, file))));
+    server = https.createServer({ cert, key: privateKey });
+    const incoming = new Promise((resolve, reject) => {
+      server.once('request', async (req, res) => {
+        try {
+          assert.equal(req.method, 'POST');
+          assert.equal(req.url, '/events');
+          assert.equal(req.headers.authorization, `Bearer ${token}`);
+          assert.match(req.headers['idempotency-key'] ?? '', /^[a-f0-9]{64}$/);
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          assert.equal(body.tenant_id, tenant);
+          assert.equal(body.event_id, `tx:${id}`);
+          assert.equal(body.wallet_id, id);
+          assert.equal(body.wallet_seq, 1);
+          assert.equal(body.event_type, 'EARN');
+          assert.equal(body.payload.net_points, 123);
+          resolve(() => res.writeHead(204).end());
+        } catch (error) {
+          res.writeHead(400).end();
+          reject(error);
+        }
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    worker = spawn(process.env.OUTBOX_E2E_WORKER_BINARY, [], {
+      env: {
+        ...process.env,
+        PG_DSN: workerDsn,
+        LOYALTY_WORKER_MODE: 'outbox',
+        ISOLATION_MODE: 'DeploymentStamp',
+        TENANT_ID: tenant,
+        OUTBOX_DELIVERY_URL: `https://127.0.0.1:${server.address().port}/events`,
+        OUTBOX_DELIVERY_TOKEN: token,
+        OUTBOX_DELIVERY_CA_FILE: path.join(scratch, ca)
+      },
+      stdio: ['ignore', 'inherit', 'inherit']
+    });
+    const unexpectedExit = new Promise((_, reject) => {
+      worker.once('error', reject);
+      worker.once('exit', (code, signal) => reject(new Error(`Outbox worker exited: ${code ?? signal}`)));
+    });
+    const timeout = new Promise((_, reject) => {
+      deliveryDeadline = setTimeout(() => reject(new Error('Outbox event did not reach HTTPS receiver')), 8000);
+    });
+    const acknowledge = await Promise.race([incoming, unexpectedExit, timeout]);
+    clearTimeout(deliveryDeadline);
+    const pending = await gate();
+    assert.equal(pending.passed, false, 'Delivery must not be recorded before a 2xx');
+    assert.match(pending.output, /writes=1 pending=1/);
+    acknowledge();
+
+    await Promise.race([unexpectedExit, (async () => {
+      const until = performance.now() + 5000;
+      do {
+        const result = await gate();
+        if (result.passed) {
+          assert.match(result.output, /writes=1 pending=0/);
+          console.log(`[PASS] Rust Outbox worker -> HTTPS -> PostgreSQL acknowledgment: ${result.output.match(/writes=1[^\n]*/)[0]}`);
+          return;
+        }
+        await sleep(100);
+      } while (performance.now() < until);
+      throw new Error('Outbox delivery was not acknowledged in PostgreSQL after 204');
+    })()]);
+  } finally {
+    clearTimeout(deliveryDeadline);
+    if (worker?.pid && worker.exitCode === null && worker.signalCode === null) {
+      const done = once(worker, 'exit');
+      worker.kill();
+      await done;
+    }
+    if (server?.listening) await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
 }
 
 function assertAll5LeanInvariants(invariants, contextLabel) {

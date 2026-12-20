@@ -2,6 +2,8 @@
 -- Migration Step 1: Oracle 19c Compatible Staging Tables on Azure HorizonDB
 -- File: migration/oracle/legacy_staging.sql
 -- Purpose: Target schema for Azure Database Migration Service (DMS) offline load
+-- Local fixture only: SET legacy_oracle.seed_rehearsal = 'on' in the same session
+-- before loading this file into an empty disposable database. Do not mix with DMS data.
 -- Reference: docs/loyalty-system-design.html (Chapter 8)
 -- =============================================================================
 
@@ -65,13 +67,21 @@ CREATE TABLE IF NOT EXISTS legacy_oracle.t_point_zan_ym (
     yukokigen_ym        TEXT        NOT NULL,              -- 'YYYYMM' or '999912' for non-expiring
     source_denpyo_no    TEXT        NOT NULL,              -- Earliest/primary earn slip ID for this bucket
     earned_dt           TIMESTAMPTZ NOT NULL,              -- Bucket initial grant timestamp
-    expires_dt          TIMESTAMPTZ NOT NULL,              -- Exclusive expiration timestamp (1st of next month 00:00 JST)
+    expires_dt          TIMESTAMPTZ,                       -- Exclusive expiration timestamp (1st of next month 00:00 JST)
     fuyo_point_su       BIGINT      NOT NULL CHECK (fuyo_point_su > 0),
     zan_point_su        BIGINT      NOT NULL CHECK (zan_point_su >= 0),
     sikko_point_su      BIGINT      NOT NULL DEFAULT 0 CHECK (sikko_point_su >= 0),
     torikesi_point_su   BIGINT      NOT NULL DEFAULT 0 CHECK (torikesi_point_su >= 0),
     PRIMARY KEY (tenant_id, program_id, kaiin_no, yukokigen_ym, source_denpyo_no)
 );
+
+-- DMS may supply an already normalized expires_dt or the original Gregorian
+-- Oracle DATE (inclusive, date-only). The build job normalizes the latter in
+-- place before reconstruction and reconciliation, and rejects missing values.
+-- For the non-expiring 999912 bucket, continue to supply expires_dt.
+ALTER TABLE legacy_oracle.t_point_zan_ym
+    ADD COLUMN IF NOT EXISTS oracle_inclusive_expiry_date DATE,
+    ALTER COLUMN expires_dt DROP NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- 4. Migration Exception Queue (Populated during build_ledger_job.sql)
@@ -94,8 +104,14 @@ CREATE TABLE IF NOT EXISTS legacy_oracle.migration_exception_queue (
 );
 
 -- -----------------------------------------------------------------------------
--- 5. Representative Rehearsal Seed Data (Pre-Cutover Snapshot @ SCN 894120550)
+-- 5. Opt-in synthetic rehearsal rows (illustrative SCN 894120550)
 -- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+IF current_setting('legacy_oracle.seed_rehearsal', true) IS DISTINCT FROM 'on' THEN
+    RETURN;
+END IF;
+
 INSERT INTO legacy_oracle.t_kaiin_mst (
     tenant_id, program_id, kaiin_no, kaiin_status, rank_cd,
     kanji_name, email_addr, tel_no, total_point_zan, hold_point_zan, nyukai_dt, last_upd_scn
@@ -133,3 +149,5 @@ INSERT INTO legacy_oracle.t_point_hist (
     ('tenant-retail-a', 'prog-retail-jp', 1004, 'K0001002', 'ORA-SLIP-20260620-003', NULL,
      '10', 420, 42000, '202706', 'ora_lot_K0001002_202706_ORA-SLIP-20260620-003', '2026-06-20T11:00:00+09:00', 'ST02', 894112300)
 ON CONFLICT (tenant_id, program_id, hist_seq) DO NOTHING;
+END
+$$;

@@ -30,11 +30,13 @@ SELECT is(
 );
 
 SET LOCAL app.tenant_id = '';
+SET LOCAL ROLE loyalty_cs_operator;
 SELECT is(
-    (SELECT COUNT(*)::INT FROM pii_vault.member_pii),
+    (SELECT COUNT(*)::INT FROM pii_vault.v_member_pii_portal),
     0,
-    '3. Fail-closed SELECT: pii_vault.member_pii returns 0 rows when app.tenant_id is empty string'
+    '3. Fail-closed SELECT: masked PII portal returns 0 rows when app.tenant_id is empty string'
 );
+SET LOCAL ROLE loyalty_app_role;
 
 -- -----------------------------------------------------------------------------
 -- Test 4–7: Tenant-Scoped Visibility & Cross-Tenant Write/Update Rejection

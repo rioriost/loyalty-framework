@@ -1,12 +1,18 @@
 use loyalty_core::WalletState;
 use loyalty_worker::{sweep_wallet_expiration_chunk, FairQueuingOutboxWorker, OutboxEvent};
 
+mod relay;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    anyhow::ensure!(
-        std::env::var("LOYALTY_WORKER_MODE").as_deref() == Ok("demo"),
-        "PostgreSQL Outbox delivery is not implemented; set LOYALTY_WORKER_MODE=demo only for the in-memory demonstration"
-    );
+    match std::env::var("LOYALTY_WORKER_MODE").as_deref() {
+        Ok("demo") => run_demo(),
+        Ok("outbox") => relay::run().await,
+        _ => anyhow::bail!("LOYALTY_WORKER_MODE must be outbox or demo"),
+    }
+}
+
+fn run_demo() -> anyhow::Result<()> {
     let mut outbox = FairQueuingOutboxWorker::new();
     outbox.set_wallet_watermark("tenant-retail-a", "w-demo", 0);
     outbox.enqueue(OutboxEvent::new(

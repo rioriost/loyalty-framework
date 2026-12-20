@@ -48,11 +48,16 @@ DECLARE
     v_net BIGINT;
     v_record JSONB;
     v_campaign TEXT := p_command->>'campaign_id';
+    v_lot TEXT;
     v_shards INT;
     v_now TIMESTAMPTZ := statement_timestamp();
 BEGIN
     IF loyalty.current_tenant_id() IS DISTINCT FROM p_tenant THEN
         RAISE EXCEPTION 'Tenant context mismatch' USING ERRCODE = '42501';
+    END IF;
+    -- Never let the trace engine substitute synthetic keys for a persisted post.
+    IF NULLIF(v_tx, '') IS NULL OR NULLIF(v_key, '') IS NULL THEN
+        RAISE EXCEPTION 'POSTING_IDENTIFIERS_REQUIRED' USING ERRCODE = '22023';
     END IF;
 
     -- The key is tenant-wide, so different wallets must serialize on it too.
@@ -86,16 +91,19 @@ BEGIN
       FROM loyalty.wallet WHERE tenant_id = p_tenant AND wallet_id = p_wallet FOR UPDATE;
 
     IF p_command->>'kind' IN ('Earn', 'AdminAdjust') THEN
+        -- Match the execution engine's effective ID, including legacy omitted/empty IDs.
+        v_lot := COALESCE(NULLIF(p_command->>'lot_id', ''),
+            (CASE WHEN p_command->>'kind' = 'Earn' THEN 'lot-' ELSE 'adj-' END) || v_tx);
         -- A tenant-wide lot ID is shared across wallets; serialize its creation and validation.
-        PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(p_tenant, p_command->>'lot_id')::text, 2));
+        PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(p_tenant, v_lot)::text, 2));
         IF p_command->>'kind' = 'AdminAdjust' AND EXISTS (
-            SELECT 1 FROM loyalty.point_lot WHERE tenant_id = p_tenant AND lot_id = p_command->>'lot_id'
+            SELECT 1 FROM loyalty.point_lot WHERE tenant_id = p_tenant AND lot_id = v_lot
                AND wallet_id <> p_wallet
         ) THEN
             RAISE EXCEPTION 'DUPLICATE_LOT_ID' USING ERRCODE = 'L0006';
         END IF;
         IF p_command->>'kind' = 'AdminAdjust' AND (p_command->>'points')::bigint < 0 AND NOT EXISTS (
-            SELECT 1 FROM loyalty.point_lot WHERE tenant_id = p_tenant AND lot_id = p_command->>'lot_id'
+            SELECT 1 FROM loyalty.point_lot WHERE tenant_id = p_tenant AND lot_id = v_lot
                AND wallet_id = p_wallet AND expires_epoch > (p_command->>'tx_time')::bigint
         ) THEN
             RAISE EXCEPTION 'LOT_NOT_FOUND' USING ERRCODE = 'L0007';

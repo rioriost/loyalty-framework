@@ -441,7 +441,7 @@ footer{padding:25px 0;color:#496155;font-size:13px}
                   <th scope="row">Wave 4<br><span class="mono">Day 9–10</span></th>
                   <td><strong>全SA + 監査</strong></td>
                   <td>1スタンプ300 cmd/s負荷試験、ホットウォレット20並列競合試験、テナント越境ペネトレーション試験、PITR復旧＆再送突合訓練、および <code>code-review</code> / <code>security-review</code> エージェントによる最終監査。</td>
-                  <td>本番相当の1スタンプで300 cmd/sを15分持続。書込p95 ≦ 300ms、Outbox滞留 ≦ 60s、High/Critical脆弱性0件。本番相当のHorizonDB・配送先・PITR・Oracleの実測が揃うまでは未承認。手順は <a href="../README.md#43-horizondb-リリースゲート">READMEのリリースゲート</a> を参照。</td>
+                  <td>本番相当の1スタンプで300 cmd/sを15分持続し、新規コミット270,000件・欠落0件。p95/p99はEarn 80/150 ms、Redeem 120/220 ms、残高照会25/50 ms以下。Outboxは全イベントを突合し、配送確認・受信側への永続記録が発生から60秒以内であることを確認。High/Critical脆弱性0件。実受信先・PITR・Oracleの証跡は別ゲートであり、揃うまでは本番未承認。手順は <a href="../README.md#43-horizondb-リリースゲート">READMEのリリースゲート</a> を参照。</td>
                 </tr>
               </tbody>
             </table>

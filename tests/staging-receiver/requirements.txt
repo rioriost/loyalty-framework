@@ -1,0 +1,5 @@
+aiohttp==3.14.5
+azure-data-tables==12.7.0
+azure-identity==1.25.1
+msgpack==1.2.4
+urllib3==2.8.1

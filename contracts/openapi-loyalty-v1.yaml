@@ -106,12 +106,28 @@ paths:
     post:
       summary: Privileged manual balance adjustment audited in the PostgreSQL ledger
       description: >
-        Requires `loyalty.adjust` and a trusted token with an `approval` claim
-        containing `approver_id` distinct from `sub` and `adjustment` matching
-        the request body. Identity/approval headers cannot authorize adjustments.
+        The bearer actor must have `loyalty.adjust`. A separate approver JWT
+        must be issued by the configured issuer after it independently
+        authorizes the approver for this adjustment. Its `sub` must differ
+        from the actor's, its `tenant_id` must match the actor's tenant, and
+        its `roles` must include `loyalty.adjust.approve`. Its `actor_id` must
+        match the actor JWT's `sub` and its `adjustment` object must match all
+        six fields in the request-body schema. The approver JWT uses the configured
+        issuer and audience, requires integer `iat` and `exp` epoch seconds,
+        and is valid only from `iat` until `exp`, for at most 300 seconds.
+        The actor JWT's legacy `approval` claim and unsigned identity headers
+        confer no approval. A retry requires valid credentials for both
+        principals and the original `Idempotency-Key`. The committed ledger
+        records the authenticated principal IDs and the reason; the operation
+        does not return an external Confidential Ledger receipt.
       parameters:
         - $ref: "#/components/parameters/TenantIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: X-Adjustment-Approval
+          in: header
+          required: true
+          description: One raw, signed approver JWT without a Bearer prefix.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -133,8 +149,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LedgerCommandResponse"
+        "401":
+          description: Missing or invalid actor bearer token
         "403":
-          description: Insufficient role or missing, self-issued or mismatched approval
+          description: Insufficient actor role, tenant mismatch, or missing, invalid or mismatched approval
         "409":
           $ref: "#/components/responses/CommandConflict"
 

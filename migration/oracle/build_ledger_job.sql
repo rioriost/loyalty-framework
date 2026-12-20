@@ -3,20 +3,83 @@
 -- File: migration/oracle/build_ledger_job.sql
 -- Purpose: Reconstructs `loyalty.member`, `loyalty.wallet`, `loyalty.point_lot`,
 --          `loyalty.ledger_tx`, `loyalty.lot_entry`, `loyalty.idempotency_index`,
---          `loyalty.tx_lookup`, `loyalty.command_result`, and `loyalty.outbox`
+--          `loyalty.tx_lookup`, and `loyalty.command_result`
 --          from `legacy_oracle.*`.
 -- Key Guarantees:
---   1. Preserves legacy business transaction IDs (`denpyo_no`) so post-cutover
---      returns/clawbacks against pre-cutover Oracle transactions succeed and
---      duplicate re-transmissions are deduplicated.
+--   1. Preserves legacy business transaction IDs (`denpyo_no`) for cross-cutover
+--      references and reserves their migrated idempotency keys.
 --   2. Sets `wallet.outbox_watermark_seq = wallet.wallet_seq` so the Outbox
 --      worker (`wallet_seq > outbox_watermark_seq`) does NOT re-send historical
 --      notifications for migrated transactions.
 --   3. Routes unresolvable balance discrepancies to `legacy_oracle.migration_exception_queue`
 --      rather than fabricating unverified history.
+-- Run against an offline target with the frozen source snapshot loaded, before
+-- it accepts live commands. For example:
+--   psql -X -v ON_ERROR_STOP=1 -c "SET legacy_oracle.cutover_at = '2026-12-19T00:00:00+09:00'" \
+--     -f migration/oracle/build_ledger_job.sql
+-- Use the actual snapshot freeze instant (not the load time) for a real cutover.
 -- =============================================================================
 
 BEGIN;
+
+DO $$
+DECLARE
+    cutover_text TEXT := current_setting('legacy_oracle.cutover_at', true);
+    cutover_at TIMESTAMPTZ;
+BEGIN
+    IF cutover_text IS NULL OR cutover_text !~
+        '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](Z|[+-][0-9]{2}:[0-5][0-9])$'
+    THEN
+        RAISE EXCEPTION 'Set legacy_oracle.cutover_at to an ISO 8601 timestamp with seconds and an explicit offset (or Z)'
+            USING ERRCODE = '22007';
+    END IF;
+    cutover_at := cutover_text::TIMESTAMPTZ;
+
+    IF NOT EXISTS (SELECT 1 FROM legacy_oracle.t_kaiin_mst) THEN
+        RAISE EXCEPTION 'Oracle member snapshot is empty; refusing to build the ledger';
+    END IF;
+    IF EXISTS (SELECT 1 FROM legacy_oracle.t_point_hist WHERE hassei_dt > cutover_at) THEN
+        RAISE EXCEPTION 'Oracle history contains transactions after legacy_oracle.cutover_at';
+    END IF;
+END
+$$;
+
+-- Oracle stores the final usable civil day; the ledger stores the first
+-- unusable instant. Keep DMS-normalized timestamps supported as before.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM legacy_oracle.t_point_zan_ym
+        WHERE oracle_inclusive_expiry_date < DATE '1970-01-01'
+           OR oracle_inclusive_expiry_date >= DATE '9999-12-01'
+    ) THEN
+        RAISE EXCEPTION 'Oracle inclusive expiry is outside the supported JST date range';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM legacy_oracle.t_point_zan_ym
+        WHERE oracle_inclusive_expiry_date IS NOT NULL
+          AND (EXTRACT(DAY FROM oracle_inclusive_expiry_date + 1) <> 1
+               OR to_char(oracle_inclusive_expiry_date, 'YYYYMM') <> yukokigen_ym
+               OR (expires_dt IS NOT NULL AND expires_dt <>
+                   ((oracle_inclusive_expiry_date + 1)::timestamp AT TIME ZONE INTERVAL '+09:00')))
+    ) THEN
+        RAISE EXCEPTION 'Oracle inclusive expiry disagrees with the expiry month or exclusive timestamp';
+    END IF;
+END
+$$;
+
+UPDATE legacy_oracle.t_point_zan_ym
+SET expires_dt = (oracle_inclusive_expiry_date + 1)::timestamp AT TIME ZONE INTERVAL '+09:00'
+WHERE expires_dt IS NULL AND oracle_inclusive_expiry_date IS NOT NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM legacy_oracle.t_point_zan_ym WHERE expires_dt IS NULL OR NOT isfinite(expires_dt)) THEN
+        RAISE EXCEPTION 'Oracle lot is missing a finite expiry';
+    END IF;
+END
+$$;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -88,7 +151,9 @@ FROM legacy_oracle.t_kaiin_mst m
 ON CONFLICT (tenant_id, member_pseudo_id) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
--- Step 4.3: Reconstruct `loyalty.point_lot` from `legacy_oracle.t_point_zan_ym`
+-- Step 4.3: Reconstruct `loyalty.point_lot` from `legacy_oracle.t_point_zan_ym`.
+-- Historical grants are authoritative even if they differ from a new award
+-- calculated with PKG_POINT_CALC (for example, a prior manual correction).
 -- -----------------------------------------------------------------------------
 INSERT INTO loyalty.point_lot (
     tenant_id,
@@ -232,8 +297,14 @@ LEFT JOIN pre_cutover_returns ret
    AND ret.moto_denpyo_no = oh.denpyo_no
 ON CONFLICT (tenant_id, entry_id, created_at) DO NOTHING;
 
--- Populate non-partitioned `idempotency_index` and `tx_lookup` so post-cutover
--- retries and returns/clawbacks referencing pre-cutover Oracle slips work seamlessly
+-- Keep request_payload NULL: these staged outcomes are not original requests.
+-- loyalty.post_wallet_command rejects a retry on a migrated key with
+-- IDEMPOTENCY_CONFLICT. Successful legacy replay requires importing the exact
+-- canonical requests and verifying replay through that function. Do not infer
+-- requests from slip amounts or use the trace helper to bypass the check.
+-- The transaction lookup and allocation entries support cross-cutover returns
+-- for the staged single-lot redemptions. Real multi-lot redemptions and prior
+-- returns require the original per-lot allocations/order and remaining capacity.
 INSERT INTO loyalty.idempotency_index (
     tenant_id, idempotency_key, wallet_id, tx_id, status_code, created_at
 )
@@ -299,7 +370,8 @@ WITH lot_sums AS (
         wallet_id,
         COALESCE(SUM(remaining_points), 0) AS available_balance
     FROM loyalty.point_lot
-    WHERE remaining_points > 0 AND expires_epoch > 1767225600
+    WHERE remaining_points > 0
+      AND expires_epoch > EXTRACT(EPOCH FROM current_setting('legacy_oracle.cutover_at')::TIMESTAMPTZ)
     GROUP BY tenant_id, wallet_id
 ),
 seq_max AS (

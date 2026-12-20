@@ -13,10 +13,11 @@ const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application
 export function write(endpoint, id, payload) {
   return http.post(`${base}/v1/${endpoint}`, JSON.stringify({ tx_id: id, ...payload }), {
     headers: { ...headers, 'Idempotency-Key': id },
-    redirects: 0
+    redirects: 0,
+    timeout: '5s'
   });
 }
 
 export function wallet(id) {
-  return http.get(`${base}/v1/wallets/${encodeURIComponent(id)}`, { headers, redirects: 0 });
+  return http.get(`${base}/v1/wallets/${encodeURIComponent(id)}`, { headers, redirects: 0, timeout: '5s' });
 }

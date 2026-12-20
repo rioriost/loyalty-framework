@@ -284,6 +284,9 @@ CREATE TABLE IF NOT EXISTS loyalty.policy_chunk (
 -- Security-definer worker discovery functions:
 -- loyalty.discover_expired_wallets(p_now_epoch BIGINT, p_limit INT) -> TABLE(tenant_id TEXT, wallet_id TEXT)
 -- loyalty.discover_pending_outbox_tenants(p_limit INT) -> TABLE(tenant_id TEXT, pending_count BIGINT)
+-- loyalty.discover_outbox_relay_tenants(p_after TEXT) -> TABLE(tenant_id TEXT)
+-- Use loyalty_outbox_role with SET LOCAL app.tenant_id for claims and acknowledgments.
+-- lease_owner stores a unique claim token; published_at changes only on a live matching lease.
 -- Built-in AI functions (infra/ai/005_ai_diskann.sql):
 -- loyalty.ai_draft_cs_response(p_tenant_id TEXT, p_wallet_id TEXT, p_query TEXT) -> JSONB
 -- loyalty.ai_text_to_campaign_dsl(p_tenant_id TEXT, p_natural_text TEXT) -> JSONB

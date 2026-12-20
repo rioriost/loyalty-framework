@@ -14,6 +14,7 @@ def maxSyncExpireLots : Nat := 50
 structure PointLot where
   lot_id             : String
   source_tx_id       : String := ""
+  source_is_earn     : Bool := false
   earned_at          : Nat
   expires_at         : Nat
   initial_points     : Nat
@@ -57,6 +58,7 @@ structure IdempotencyRecord where
 structure WalletState where
   wallet_id           : String := ""
   wallet_seq          : Nat := 0
+  available_balance   : Nat := 0
   review_debt_total   : Nat := 0
   lots                : List PointLot := []
   redeem_records      : List RedeemRecord := []
@@ -94,6 +96,14 @@ inductive Command where
       (ref_tx_id       : String)
       (target_lot_id   : String)
       (points          : Nat)
+  | AdminAdjust
+      (step            : Nat)
+      (idempotency_key : String)
+      (tx_time         : Nat)
+      (tx_id           : String)
+      (lot_id          : String)
+      (points          : Int)
+      (expires_at      : Nat)
   | ExpireSweep
       (step            : Nat)
       (idempotency_key : String)
@@ -121,6 +131,7 @@ def Command.stepNo : Command → Nat
   | .Redeem n _ _ _ _ => n
   | .PartialReturn n _ _ _ _ _ => n
   | .Clawback n _ _ _ _ _ _ => n
+  | .AdminAdjust n _ _ _ _ _ _ => n
   | .ExpireSweep n _ _ _ => n
 
 /-- Extract `idempotency_key` from any `Command`. -/
@@ -129,6 +140,7 @@ def Command.idempotencyKey : Command → String
   | .Redeem _ k _ _ _ => k
   | .PartialReturn _ k _ _ _ _ => k
   | .Clawback _ k _ _ _ _ _ => k
+  | .AdminAdjust _ k _ _ _ _ _ => k
   | .ExpireSweep _ k _ _ => k
 
 /-- Extract `tx_time` from any `Command`. -/
@@ -137,6 +149,7 @@ def Command.txTime : Command → Nat
   | .Redeem _ _ t _ _ => t
   | .PartialReturn _ _ t _ _ _ => t
   | .Clawback _ _ t _ _ _ _ => t
+  | .AdminAdjust _ _ t _ _ _ _ => t
   | .ExpireSweep _ _ t _ => t
 
 /-- Canonical payload signature for `idempotency_key` conflict detection (`IDEMPOTENCY_CONFLICT`).
@@ -148,6 +161,7 @@ def Command.payloadSig : Command → String
   | .PartialReturn _ _ _ _ ref_tx_id points => "PartialReturn|" ++ ref_tx_id ++ "|" ++ toString points
   | .Clawback _ _ _ _ ref_tx_id target_lot_id points =>
       "Clawback|" ++ ref_tx_id ++ "|" ++ target_lot_id ++ "|" ++ toString points
+  | .AdminAdjust _ _ _ _ lot_id points _ => "AdminAdjust|" ++ lot_id ++ "|" ++ toString points
   | .ExpireSweep _ _ _ _ => "ExpireSweep"
 
 /-- Exact FEFO total ordering: `(expires_at ASC, earned_at ASC, lot_id ASC)`
@@ -275,9 +289,16 @@ def lifoRefundAllocs (remReq : Nat) : List RedeemAlloc → List RedeemAlloc × L
     let (as', rest) := lifoRefundAllocs (remReq - give) as
     (a' :: as', if give > 0 then (a.lot_id, give) :: rest else rest)
 
+/-- Restore the newest allocations first while retaining original order in the record. -/
+def refundFromRedeem (points : Nat) (allocs : List RedeemAlloc) :
+    List RedeemAlloc × List (String × Nat) :=
+  let (updated, restores) := lifoRefundAllocs points allocs.reverse
+  (updated.reverse, restores)
+
 /-- Apply a partial return restoration of `x` points to a single lot at `tx_time`.
     If `tx_time >= lot.expires_at`, emits `(+x, RETURN_RESTORE)` and `(-x, IMMEDIATE_EXPIRE)`
-    in the same step, leaving `remaining_points = 0` and increasing `expired_points` by `x`. -/
+    in the same step, increasing `expired_points` by `x`. Any remaining points
+    not yet processed by the capped sweep are left for a later sweep. -/
 def restoreLotAtTime (tx_time : Nat) (x : Nat) (lot : PointLot) : PointLot × List DeltaEntry :=
   if x == 0 then
     (lot, [])
@@ -285,9 +306,7 @@ def restoreLotAtTime (tx_time : Nat) (x : Nat) (lot : PointLot) : PointLot × Li
     ({ lot with remaining_points := lot.remaining_points + x },
      [{ lot_id := lot.lot_id, delta := Int.ofNat x, reason := "RETURN_RESTORE" }])
   else
-    ({ lot with
-        remaining_points := 0
-        expired_points   := lot.expired_points + x },
+    ({ lot with expired_points := lot.expired_points + x },
      [ { lot_id := lot.lot_id, delta := Int.ofNat x, reason := "RETURN_RESTORE" },
        { lot_id := lot.lot_id, delta := -(Int.ofNat x), reason := "IMMEDIATE_EXPIRE" } ])
 
@@ -332,12 +351,10 @@ def computeClawback (c rem exp : Nat) : Nat × Nat × Nat :=
   let review_shortfall := c - cancel_unused - offset_expired
   (cancel_unused, offset_expired, review_shortfall)
 
-/-- Check if a lot matches a Clawback target (`target_lot_id` or `source_tx_id == ref_tx_id`). -/
+/-- An explicit target, if supplied, must agree with the referenced Earn. -/
 def matchesClawbackTarget (ref_tx_id target_lot_id : String) (lot : PointLot) : Bool :=
-  if target_lot_id != "" then
-    lot.lot_id == target_lot_id
-  else
-    lot.source_tx_id == ref_tx_id
+  lot.source_is_earn && lot.source_tx_id == ref_tx_id &&
+    (target_lot_id == "" || lot.lot_id == target_lot_id)
 
 /-- Find the target lot for a Clawback command. -/
 def findClawbackLot (ref_tx_id target_lot_id : String) : List PointLot → Option PointLot
@@ -379,9 +396,8 @@ def findIdempotencyRecord (key : String) : List IdempotencyRecord → Option Ide
   | [] => none
   | r :: rs => if r.idempotency_key == key then some r else findIdempotencyRecord key rs
 
-/-- Helper to build an error `StepResult` while leaving wallet state (`wallet_seq`, `lots`,
-    `review_debt_total`, `redeem_records`) unchanged and recording the idempotency entry. -/
-def rejectStep (s : WalletState) (stepNo : Nat) (idemKey : String) (payloadSig : String) (tx_time : Nat) (errCode : String) :
+/-- Only the idempotency record changes on rejection; the last posted balance is retained. -/
+def rejectStep (s : WalletState) (stepNo : Nat) (idemKey : String) (payloadSig : String) (errCode : String) :
     WalletState × StepResult :=
   let recEntry : IdempotencyRecord := {
     idempotency_key := idemKey
@@ -400,12 +416,50 @@ def rejectStep (s : WalletState) (stepNo : Nat) (idemKey : String) (payloadSig :
     error_code        := some errCode
     idempotent_replay := false
     wallet_seq        := s'.wallet_seq
-    available_balance := availableBalance s'.lots tx_time
+    available_balance := s'.available_balance
     review_debt_total := s'.review_debt_total
     lots              := sortedLots
     deltas            := []
   }
   (s', res)
+
+def creditAdjustment (tx_time points : Nat) (lot : PointLot) : PointLot :=
+  if tx_time < lot.expires_at then
+    { lot with initial_points := lot.initial_points + points
+               remaining_points := lot.remaining_points + points }
+  else
+    { lot with initial_points := lot.initial_points + points
+               expired_points := lot.expired_points + points }
+
+def debitAdjustment (tx_time points : Nat) (lot : PointLot) : Except String PointLot :=
+  if lot.expires_at ≤ tx_time then .error "LOT_NOT_FOUND"
+  else if lot.remaining_points < points then .error "INSUFFICIENT_BALANCE"
+  else .ok { lot with remaining_points := lot.remaining_points - points }
+
+def finishLotStep (s : WalletState) (cmd : Command) (lots : List PointLot)
+    (deltas : List DeltaEntry) : WalletState × StepResult :=
+  let s' := { s with
+    wallet_seq := s.wallet_seq + 1
+    available_balance := availableBalance lots cmd.txTime
+    lots := sortLotsById lots
+    idempotency_records := {
+      idempotency_key := cmd.idempotencyKey
+      payload_sig := cmd.payloadSig
+      status := "OK"
+      error_code := none
+    } :: s.idempotency_records }
+  (s', {
+    step := cmd.stepNo
+    idempotency_key := cmd.idempotencyKey
+    status := "OK"
+    error_code := none
+    idempotent_replay := false
+    wallet_seq := s'.wallet_seq
+    available_balance := s'.available_balance
+    review_debt_total := s'.review_debt_total
+    lots := s'.lots
+    deltas := deltas
+  })
 
 /-- Execute a fresh (non-replayed) command against `WalletState`. -/
 def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
@@ -413,15 +467,16 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
   match cmd with
   | .Earn stepNo idemKey tx_time tx_id lot_id points expires_at =>
     if points == 0 then
-      rejectStep s stepNo idemKey sig tx_time "INVALID_POINTS"
+      rejectStep s stepNo idemKey sig "INVALID_POINTS"
     else if s.lots.any (fun l => l.lot_id == lot_id) then
-      rejectStep s stepNo idemKey sig tx_time "DUPLICATE_LOT_ID"
+      rejectStep s stepNo idemKey sig "DUPLICATE_LOT_ID"
     else
       let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
       let isAlreadyExpired := decide (tx_time ≥ expires_at)
       let newLot : PointLot := {
         lot_id             := lot_id
         source_tx_id       := tx_id
+        source_is_earn     := true
         earned_at          := tx_time
         expires_at         := expires_at
         initial_points     := points
@@ -444,6 +499,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
       }
       let s' : WalletState := { s with
         wallet_seq          := s.wallet_seq + 1
+        available_balance   := availableBalance lots' tx_time
         lots                := lots'
         idempotency_records := recEntry :: s.idempotency_records
       }
@@ -454,7 +510,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
         error_code        := none
         idempotent_replay := false
         wallet_seq        := s'.wallet_seq
-        available_balance := availableBalance s'.lots tx_time
+        available_balance := s'.available_balance
         review_debt_total := s'.review_debt_total
         lots              := lots'
         deltas            := sweepDeltas ++ earnDeltas
@@ -464,9 +520,9 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
   | .Redeem stepNo idemKey tx_time tx_id points =>
     let avail := availableBalance s.lots tx_time
     if points == 0 then
-      rejectStep s stepNo idemKey sig tx_time "INVALID_POINTS"
+      rejectStep s stepNo idemKey sig "INVALID_POINTS"
     else if points > avail then
-      rejectStep s stepNo idemKey sig tx_time "INSUFFICIENT_BALANCE"
+      rejectStep s stepNo idemKey sig "INSUFFICIENT_BALANCE"
     else
       let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
       let (allocatedLots, allocs, redeemDeltas, _) := fefoAllocate tx_time points sweptLots
@@ -485,6 +541,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
       }
       let s' : WalletState := { s with
         wallet_seq          := s.wallet_seq + 1
+        available_balance   := availableBalance lots' tx_time
         lots                := lots'
         redeem_records      := newRedeemRec :: s.redeem_records
         idempotency_records := recEntry :: s.idempotency_records
@@ -496,7 +553,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
         error_code        := none
         idempotent_replay := false
         wallet_seq        := s'.wallet_seq
-        available_balance := availableBalance s'.lots tx_time
+        available_balance := s'.available_balance
         review_debt_total := s'.review_debt_total
         lots              := lots'
         deltas            := sweepDeltas ++ redeemDeltas
@@ -505,20 +562,20 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
 
   | .PartialReturn stepNo idemKey tx_time _tx_id ref_tx_id points =>
     if points == 0 then
-      rejectStep s stepNo idemKey sig tx_time "INVALID_POINTS"
+      rejectStep s stepNo idemKey sig "INVALID_POINTS"
     else
       match findRedeemRecord ref_tx_id s.redeem_records with
       | none =>
-        rejectStep s stepNo idemKey sig tx_time "REF_TX_NOT_FOUND"
+        rejectStep s stepNo idemKey sig "REF_TX_NOT_FOUND"
       | some origRec =>
         if origRec.returned_points + points > origRec.redeemed_points then
-          rejectStep s stepNo idemKey sig tx_time "REFUND_EXCEEDS_SPENT"
+          rejectStep s stepNo idemKey sig "REFUND_EXCEEDS_SPENT"
         else
           let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
-          let (revAllocs', restores) := lifoRefundAllocs points origRec.allocs.reverse
+          let (allocs', restores) := refundFromRedeem points origRec.allocs
           let updatedRec : RedeemRecord := { origRec with
             returned_points := origRec.returned_points + points
-            allocs          := revAllocs'.reverse
+            allocs          := allocs'
           }
           let (restoredLots, returnDeltas) := applyRestoreList tx_time sweptLots restores
           let lots' := sortLotsById restoredLots
@@ -530,6 +587,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
           }
           let s' : WalletState := { s with
             wallet_seq          := s.wallet_seq + 1
+            available_balance   := availableBalance lots' tx_time
             lots                := lots'
             redeem_records      := updateRedeemRecord updatedRec s.redeem_records
             idempotency_records := recEntry :: s.idempotency_records
@@ -541,7 +599,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
             error_code        := none
             idempotent_replay := false
             wallet_seq        := s'.wallet_seq
-            available_balance := availableBalance s'.lots tx_time
+            available_balance := s'.available_balance
             review_debt_total := s'.review_debt_total
             lots              := lots'
             deltas            := sweepDeltas ++ returnDeltas
@@ -550,14 +608,14 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
 
   | .Clawback stepNo idemKey tx_time _tx_id ref_tx_id target_lot_id points =>
     if points == 0 then
-      rejectStep s stepNo idemKey sig tx_time "INVALID_POINTS"
+      rejectStep s stepNo idemKey sig "INVALID_POINTS"
     else
       match findClawbackLot ref_tx_id target_lot_id s.lots with
       | none =>
-        rejectStep s stepNo idemKey sig tx_time "LOT_NOT_FOUND"
+        rejectStep s stepNo idemKey sig "LOT_NOT_FOUND"
       | some targetLot =>
         if targetLot.clawed_back_points + points > targetLot.initial_points then
-          rejectStep s stepNo idemKey sig tx_time "CLAWBACK_EXCEEDS_EARNED"
+          rejectStep s stepNo idemKey sig "CLAWBACK_EXCEEDS_EARNED"
         else
           let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
           let (clawedLots, clawDeltas, shortfall) :=
@@ -571,6 +629,7 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
           }
           let s' : WalletState := { s with
             wallet_seq          := s.wallet_seq + 1
+            available_balance   := availableBalance lots' tx_time
             review_debt_total   := s.review_debt_total + shortfall
             lots                := lots'
             idempotency_records := recEntry :: s.idempotency_records
@@ -582,40 +641,41 @@ def stepFresh (s : WalletState) (cmd : Command) : WalletState × StepResult :=
             error_code        := none
             idempotent_replay := false
             wallet_seq        := s'.wallet_seq
-            available_balance := availableBalance s'.lots tx_time
+            available_balance := s'.available_balance
             review_debt_total := s'.review_debt_total
             lots              := lots'
             deltas            := sweepDeltas ++ clawDeltas
           }
           (s', res)
 
-  | .ExpireSweep stepNo idemKey tx_time _tx_id =>
+  | .AdminAdjust stepNo idemKey tx_time tx_id lot_id points expires_at =>
+    if points = 0 then
+      rejectStep s stepNo idemKey sig "INVALID_POINTS"
+    else
+      let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
+      let isTarget := fun lot : PointLot => lot.lot_id == lot_id
+      let deltas := sweepDeltas ++ [{ lot_id := lot_id, delta := points, reason := "ADMIN_ADJUST" }]
+      if points > 0 then
+        let lots := if sweptLots.any isTarget then
+          sweptLots.map (fun lot => if isTarget lot then creditAdjustment tx_time points.toNat lot else lot)
+        else
+          sweptLots ++ [creditAdjustment tx_time points.toNat {
+            lot_id := lot_id, source_tx_id := tx_id, earned_at := tx_time, expires_at := expires_at,
+            initial_points := 0, remaining_points := 0, expired_points := 0
+          }]
+        finishLotStep s cmd lots deltas
+      else
+        match sweptLots.find? isTarget with
+        | none => rejectStep s stepNo idemKey sig "LOT_NOT_FOUND"
+        | some lot =>
+          match debitAdjustment tx_time points.natAbs lot with
+          | .error err => rejectStep s stepNo idemKey sig err
+          | .ok updated =>
+            finishLotStep s cmd (sweptLots.map (fun l => if isTarget l then updated else l)) deltas
+
+  | .ExpireSweep _ _ tx_time _ =>
     let (sweptLots, sweepDeltas) := syncExpireSweep tx_time s.lots
-    let lots' := sortLotsById sweptLots
-    let recEntry : IdempotencyRecord := {
-      idempotency_key := idemKey
-      payload_sig     := sig
-      status          := "OK"
-      error_code      := none
-    }
-    let s' : WalletState := { s with
-      wallet_seq          := s.wallet_seq + 1
-      lots                := lots'
-      idempotency_records := recEntry :: s.idempotency_records
-    }
-    let res : StepResult := {
-      step              := stepNo
-      idempotency_key   := idemKey
-      status            := "OK"
-      error_code        := none
-      idempotent_replay := false
-      wallet_seq        := s'.wallet_seq
-      available_balance := availableBalance s'.lots tx_time
-      review_debt_total := s'.review_debt_total
-      lots              := lots'
-      deltas            := sweepDeltas
-    }
-    (s', res)
+    finishLotStep s cmd sweptLots sweepDeltas
 
 /-- Main state transition function `step` with `idempotency_key` replay and conflict detection. -/
 def step (s : WalletState) (cmd : Command) : WalletState × StepResult :=
@@ -630,7 +690,7 @@ def step (s : WalletState) (cmd : Command) : WalletState × StepResult :=
         error_code        := some "IDEMPOTENCY_CONFLICT"
         idempotent_replay := false
         wallet_seq        := s.wallet_seq
-        available_balance := availableBalance s.lots cmd.txTime
+        available_balance := s.available_balance
         review_debt_total := s.review_debt_total
         lots              := sortedLots
         deltas            := []
@@ -644,7 +704,7 @@ def step (s : WalletState) (cmd : Command) : WalletState × StepResult :=
         error_code        := prev.error_code
         idempotent_replay := true
         wallet_seq        := s.wallet_seq
-        available_balance := availableBalance s.lots cmd.txTime
+        available_balance := s.available_balance
         review_debt_total := s.review_debt_total
         lots              := sortedLots
         deltas            := []

@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use loyalty_core::{
     campaign_shard_id, step_to_response, IsolationMode, LedgerCommandResponse, LotSnapshot,
@@ -34,7 +34,7 @@ pub enum ApiError {
         "Cross-tenant access denied by RLS / Stamp boundary: session={session}, target={target}"
     )]
     CrossTenantAccessDenied { session: String, target: String },
-    #[error("Segregation of duties violation: X-Actor-Id and X-Approver-Id must be distinct non-empty principals")]
+    #[error("Segregation of duties violation: a distinct approver must authorize this adjustment")]
     SegregationOfDutiesViolation,
     #[error("Invalid role header: {0}")]
     InvalidRole(String),
@@ -619,7 +619,7 @@ pub struct ReturnRequest {
     pub points: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdjustmentRequest {
     pub wallet_id: String,
     pub tx_id: String,
@@ -898,30 +898,30 @@ async fn post_returns(
 async fn post_adjustments(
     State(state): State<AppState>,
     headers: HeaderMap,
+    approval: Option<Extension<auth::VerifiedAdjustmentApproval>>,
     Json(req): Json<AdjustmentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let tenant_hdr = extract_header(&headers, "X-Tenant-Id");
     let iso_mode = extract_isolation_mode(&headers);
     let tx = TenantTx::begin(&state, tenant_hdr, iso_mode).await?;
-
-    let actor_id = extract_header(&headers, "X-Actor-Id")
-        .map(str::trim)
-        .unwrap_or("");
-    let approver_id = extract_header(&headers, "X-Approver-Id")
-        .map(str::trim)
-        .unwrap_or("");
-
-    // Dual-control segregation of duties enforcement
-    if actor_id.is_empty() || approver_id.is_empty() || actor_id == approver_id {
-        return Err(ApiError::SegregationOfDutiesViolation);
-    }
-
-    if state.production
-        && extract_header(&headers, "X-Approved-Adjustment")
-            != Some(&auth::adjustment_digest(&req)?)
-    {
-        return Err(ApiError::SegregationOfDutiesViolation);
-    }
+    let (actor_id, approver_id) = if state.production {
+        let approval = approval
+            .as_ref()
+            .filter(|approval| approval.adjustment == req)
+            .ok_or(ApiError::SegregationOfDutiesViolation)?;
+        (approval.actor_id.as_str(), approval.approver_id.as_str())
+    } else {
+        let actor_id = extract_header(&headers, "X-Actor-Id")
+            .map(str::trim)
+            .unwrap_or("");
+        let approver_id = extract_header(&headers, "X-Approver-Id")
+            .map(str::trim)
+            .unwrap_or("");
+        if actor_id.is_empty() || approver_id.is_empty() || actor_id == approver_id {
+            return Err(ApiError::SegregationOfDutiesViolation);
+        }
+        (actor_id, approver_id)
+    };
     let tx_time = extract_tx_time(&state, &headers)?;
     let idem_key = extract_idempotency_key(&state, &headers, &req.tx_id)?;
 
@@ -1873,6 +1873,7 @@ mod tests {
         let bad_adj = post_adjustments(
             State(state.clone()),
             bad_adj_headers,
+            None,
             Json(AdjustmentRequest {
                 tx_id: "tx-adj-bad".to_string(),
                 wallet_id: "w-api-1".to_string(),
@@ -1896,6 +1897,7 @@ mod tests {
             post_adjustments(
                 State(state.clone()),
                 ok_adj_headers.clone(),
+                None,
                 Json(AdjustmentRequest {
                     tx_id: "tx-adj-ok".to_string(),
                     wallet_id: "w-api-1".to_string(),
@@ -1921,6 +1923,7 @@ mod tests {
             post_adjustments(
                 State(state.clone()),
                 ok_adj_headers,
+                None,
                 Json(AdjustmentRequest {
                     tx_id: "tx-adj-err".to_string(),
                     wallet_id: "w-api-1".to_string(),
@@ -2086,9 +2089,8 @@ mod tests {
     }
 
     fn test_pg_dsn() -> String {
-        std::env::var("PG_DSN")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .unwrap_or_else(|_| "postgresql://localhost/loyalty_test".to_string())
+        std::env::var("TEST_DATABASE_URL")
+            .expect("Set TEST_DATABASE_URL to a disposable migrated PostgreSQL 17 database")
     }
 
     #[tokio::test]
@@ -2193,6 +2195,16 @@ mod tests {
         .await;
         assert_eq!(view_json["wallet"]["available_balance"], 0);
         assert_eq!(view_json["wallet"]["wallet_seq"], 11);
+        assert_eq!(view_json["lots"][0]["lot_id"], "lot-pg-race-1");
+        assert_eq!(view_json["lots"][0]["remaining_points"], 0);
+        let history = view_json["recent_transactions"].as_array().unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|record| record["wallet_seq"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            (1..=11).collect::<Vec<_>>(),
+        );
         assert_eq!(
             pg_repo.audit_counts(tenant_id, wallet_id).await,
             (11, 11, 11)
@@ -2324,6 +2336,74 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "driven by tests/property/auth_release_conformance.py"]
+    async fn release_conformance_production_router() {
+        use axum::{body::Body, http::Request};
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        #[derive(Deserialize)]
+        struct Fixture {
+            key: String,
+            issuer: String,
+            audience: String,
+            requests: Vec<FixtureRequest>,
+        }
+
+        #[derive(Deserialize)]
+        struct FixtureRequest {
+            id: String,
+            method: String,
+            path: String,
+            headers: BTreeMap<String, String>,
+            body: Option<Value>,
+            stamp_tenant: Option<String>,
+        }
+
+        let fixture: Fixture = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+        let dsn = std::env::var("RELEASE_AUTH_PG_DSN").unwrap();
+        let repo = PostgresLedgerRepository::new(&dsn).unwrap();
+        repo.check_ready().await.unwrap();
+        let mut routers = HashMap::new();
+        let mut results = Vec::new();
+        for case in fixture.requests {
+            let router = routers.entry(case.stamp_tenant.clone()).or_insert_with(|| {
+                let auth = ProductionAuth::new(
+                    fixture.key.as_bytes(),
+                    &fixture.issuer,
+                    &fixture.audience,
+                    case.stamp_tenant,
+                )
+                .unwrap();
+                build_production_router(repo.clone(), auth)
+            });
+            let mut request = Request::builder()
+                .method(case.method.as_str())
+                .uri(&case.path);
+            for (name, value) in case.headers {
+                request = request.header(name, value.as_bytes());
+            }
+            let body = case
+                .body
+                .map_or_else(Body::empty, |value| Body::from(value.to_string()));
+            let response = router
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let body: Value = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            results.push(json!({"id": case.id, "status": status, "body": body}));
+        }
+        println!("RELEASE_AUTH_CASES={}", Value::Array(results));
+    }
+
+    #[tokio::test]
     async fn production_http_uses_authenticated_tenant_and_db_after_restart() {
         use axum::{body::Body, http::Request};
         use serde_json::{json, Value};
@@ -2445,12 +2525,20 @@ mod tests {
 
         let adjustment = json!({"wallet_id":"wallet-2","tx_id":"pg-http-adjust","lot_id":"pg-http-lot",
                                "delta_points":10,"expires_epoch":now+3600,"reason":"test approval"});
+        let actor = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"sub":"checkout-test", "iss":"test-issuer", "aud":"test-api", "exp":now+120,
+                    "tenant_id":tenant, "roles":["loyalty.adjust"]}),
+            &jsonwebtoken::EncodingKey::from_secret(secret),
+        )
+        .unwrap();
         let approve = |approved: &Value| {
             jsonwebtoken::encode(
                 &jsonwebtoken::Header::default(),
-                &json!({"sub":"checkout-test", "iss":"test-issuer", "aud":"test-api", "exp":now+120,
-                        "tenant_id":tenant, "roles":["loyalty.adjust"],
-                        "approval":{"approver_id":"approver-test","adjustment":approved}}),
+                &json!({"sub":"approver-test", "iss":"test-issuer", "aud":"test-api",
+                        "iat":now, "exp":now+120, "tenant_id":tenant,
+                        "roles":["loyalty.adjust.approve"], "actor_id":"checkout-test",
+                        "adjustment":approved}),
                 &jsonwebtoken::EncodingKey::from_secret(secret),
             )
             .unwrap()
@@ -2458,7 +2546,8 @@ mod tests {
         let submit_adjustment = |payload: &Value, approved: &Value| {
             restarted.clone().oneshot(
                 Request::post("/v1/adjustments")
-                    .header("Authorization", format!("Bearer {}", approve(approved)))
+                    .header("Authorization", format!("Bearer {actor}"))
+                    .header("X-Adjustment-Approval", approve(approved))
                     .header("X-Approver-Id", "untrusted-approver")
                     .header("Idempotency-Key", "pg-http-adjust-key")
                     .header("Content-Type", "application/json")

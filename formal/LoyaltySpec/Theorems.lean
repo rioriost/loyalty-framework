@@ -27,6 +27,7 @@ theorem earn_lot_conserved (lot_id tx_id : String) (tx_time expires_at points : 
     LotConserved {
       lot_id             := lot_id
       source_tx_id       := tx_id
+      source_is_earn     := true
       earned_at          := tx_time
       expires_at         := expires_at
       initial_points     := points
@@ -157,6 +158,181 @@ theorem lot_conservation_and_nonneg
   ## Helper Lemmas & Theorem ②: FEFO Determinism & Unexpired Lot Preservation
 -/
 
+/-- The specification order for lot pairs, including both tie-breakers. -/
+def FefoOrdered (a b : PointLot) : Prop :=
+  a.expires_at < b.expires_at ∨
+    (a.expires_at = b.expires_at ∧
+      (a.earned_at < b.earned_at ∨ (a.earned_at = b.earned_at ∧ a.lot_id ≤ b.lot_id)))
+
+private theorem fefoLe_spec (a b : PointLot) : fefoLe a b = true ↔ FefoOrdered a b := by
+  by_cases hExp : a.expires_at = b.expires_at
+  · by_cases hEarn : a.earned_at = b.earned_at <;> simp [fefoLe, FefoOrdered, hExp, hEarn]
+  · simp [fefoLe, FefoOrdered, hExp]
+
+private theorem charListLt_trans {a b c : List Char} (hab : a < b) (hbc : b < c) : a < c :=
+  List.lt_trans Char.lt_trans
+    (fun hxy hyz => Char.not_lt.mpr (Char.le_trans (Char.not_lt.mp hyz) (Char.not_lt.mp hxy))) hab hbc
+
+private theorem stringLe_trans {a b c : String} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
+  change ¬ b.data < a.data at hab
+  change ¬ c.data < b.data at hbc
+  intro hca
+  change c.data < a.data at hca
+  by_cases h : a.data < b.data
+  · exact hbc (charListLt_trans hca h)
+  · have he := List.lt_antisymm
+      (fun hxy hyx => Char.ext (UInt32.le_antisymm (Char.not_lt.mp hyx) (Char.not_lt.mp hxy))) h hab
+    exact hbc (he ▸ hca)
+
+private theorem fefoLe_trans {a b c : PointLot}
+    (hab : fefoLe a b = true) (hbc : fefoLe b c = true) : fefoLe a c = true := by
+  apply (fefoLe_spec a c).mpr
+  rcases (fefoLe_spec a b).mp hab with h | ⟨he, h | ⟨ha, hi⟩⟩ <;>
+    rcases (fefoLe_spec b c).mp hbc with k | ⟨ke, k | ⟨ka, ki⟩⟩
+  all_goals first
+    | exact Or.inl (by omega)
+    | exact Or.inr ⟨by omega, Or.inl (by omega)⟩
+    | exact Or.inr ⟨by omega, Or.inr ⟨by omega, stringLe_trans hi ki⟩⟩
+
+private theorem fefoLe_flip {a b : PointLot} (h : fefoLe a b ≠ true) : fefoLe b a = true := by
+  have hNot := mt (fefoLe_spec a b).mpr h
+  apply (fefoLe_spec b a).mpr
+  by_cases hExp : a.expires_at = b.expires_at
+  · refine Or.inr ⟨hExp.symm, ?_⟩
+    by_cases hEarn : a.earned_at = b.earned_at
+    · refine Or.inr ⟨hEarn.symm, ?_⟩
+      intro hab
+      change a.lot_id.data < b.lot_id.data at hab
+      exact hNot (Or.inr ⟨hExp, Or.inr ⟨hEarn, fun hba =>
+        List.lt_irrefl Char.lt_irrefl _ (charListLt_trans hab hba)⟩⟩)
+    · exact Or.inl (by
+        have hn : ¬ a.earned_at < b.earned_at := fun hlt => hNot (Or.inr ⟨hExp, Or.inl hlt⟩)
+        omega)
+  · exact Or.inl (by
+      have hn : ¬ a.expires_at < b.expires_at := fun hlt => hNot (Or.inl hlt)
+      omega)
+
+private theorem insertBy_perm_cons (le : α → α → Bool) (a : α) (xs : List α) :
+    (insertBy le a xs).Perm (a :: xs) := by
+  induction xs with
+  | nil => exact .refl _
+  | cons b bs ih =>
+    unfold insertBy
+    split
+    · exact .refl _
+    · exact (ih.cons b).trans (.swap a b bs)
+
+private theorem insertBy_fefo_sorted (a : PointLot) {xs : List PointLot}
+    (h : xs.Pairwise (fun b c => fefoLe b c = true)) :
+    (insertBy fefoLe a xs).Pairwise (fun b c => fefoLe b c = true) := by
+  induction h with
+  | nil => simp [insertBy]
+  | @cons b bs hHead hTail ih =>
+    unfold insertBy
+    split
+    · rename_i hab
+      exact .cons (fun c hc => by
+        rcases List.mem_cons.mp hc with rfl | hm
+        · exact hab
+        · exact fefoLe_trans hab (hHead c hm)) (.cons hHead hTail)
+    · rename_i hab
+      exact .cons (fun c hc => by
+        rcases List.mem_cons.mp ((insertBy_perm_cons fefoLe a bs).mem_iff.mp hc) with rfl | hm
+        · exact fefoLe_flip hab
+        · exact hHead c hm) ih
+
+/-- The executable FEFO sort preserves every input lot and orders the result by all three keys. -/
+theorem sortLotsFefo_spec (lots : List PointLot) :
+    (sortLotsFefo lots).Perm lots ∧ (sortLotsFefo lots).Pairwise FefoOrdered := by
+  have h : (sortLotsFefo lots).Perm lots ∧
+      (sortLotsFefo lots).Pairwise (fun a b => fefoLe a b = true) := by
+    induction lots with
+    | nil => exact ⟨.nil, .nil⟩
+    | cons a as ih =>
+      exact ⟨(insertBy_perm_cons fefoLe a (sortLotsFefo as)).trans (ih.1.cons a),
+        insertBy_fefo_sorted a ih.2⟩
+  exact ⟨h.1, h.2.imp (fun hab => (fefoLe_spec _ _).mp hab)⟩
+
+private theorem fefoAllocateOnSorted_sublist (tx_time need : Nat) (lots : List PointLot) :
+    ((fefoAllocateOnSorted tx_time need lots).2.1.map RedeemAlloc.lot_id).Sublist
+      (lots.map PointLot.lot_id) := by
+  induction lots generalizing need with
+  | nil => exact .slnil
+  | cons l ls ih =>
+    simp only [fefoAllocateOnSorted, List.map_cons]
+    split
+    · exact .cons₂ _ (ih (need - min need l.remaining_points))
+    · exact .cons _ (ih need)
+
+/-- Allocations are emitted in the three-key FEFO order of a permutation of the input lots. -/
+theorem fefoAllocate_order_spec (tx_time need : Nat) (lots : List PointLot) :
+    let sorted := sortLotsFefo lots
+    sorted.Perm lots ∧ sorted.Pairwise FefoOrdered ∧
+      ((fefoAllocate tx_time need lots).2.1.map RedeemAlloc.lot_id).Sublist
+        (sorted.map PointLot.lot_id) :=
+  ⟨(sortLotsFefo_spec lots).1, (sortLotsFefo_spec lots).2,
+    fefoAllocateOnSorted_sublist tx_time need (sortLotsFefo lots)⟩
+
+private theorem fefoAllocateOnSorted_quantity (tx_time need : Nat) (lots : List PointLot) :
+    ((fefoAllocateOnSorted tx_time need lots).2.1.map RedeemAlloc.allocated_points).sum =
+      min need (sumUnexpiredRemaining tx_time lots) := by
+  induction lots generalizing need with
+  | nil => simp [fefoAllocateOnSorted, sumUnexpiredRemaining]
+  | cons l ls ih =>
+    simp only [fefoAllocateOnSorted, sumUnexpiredRemaining]
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true] at h
+      have hLive : isUnexpired tx_time l = true := h.1.2
+      simp only [List.map_cons, List.sum_cons, ih, lotUnexpiredPoints, hLive, if_true]
+      omega
+    · rename_i h
+      rw [ih]
+      by_cases hLive : isUnexpired tx_time l = true
+      · by_cases hZero : need = 0
+        · simp [hZero]
+        · by_cases hEmpty : l.remaining_points = 0
+          · simp [lotUnexpiredPoints, hLive, hEmpty]
+          · exfalso
+            apply h
+            simp [hLive, Nat.pos_of_ne_zero hZero, Nat.pos_of_ne_zero hEmpty]
+      · simp [lotUnexpiredPoints, hLive]
+
+/-- A fresh positive redemption allocates its exact affordable quantity, or rejects without ledger effects. -/
+theorem redeem_step_quantity_and_rejection (s : WalletState) (stepNo tx_time points : Nat)
+    (key tx_id : String) (hPositive : 0 < points) :
+    let (next, output) := stepFresh s (.Redeem stepNo key tx_time tx_id points)
+    (points ≤ availableBalance s.lots tx_time →
+      output.status = "OK" ∧ ∃ rec, next.redeem_records = rec :: s.redeem_records ∧
+        (rec.allocs.map RedeemAlloc.allocated_points).sum = points) ∧
+    (availableBalance s.lots tx_time < points →
+      output.error_code = some "INSUFFICIENT_BALANCE" ∧ output.deltas = [] ∧
+        next = { s with idempotency_records := next.idempotency_records }) := by
+  dsimp only
+  have hNonzero : points ≠ 0 := Nat.ne_of_gt hPositive
+  constructor
+  · intro hFunds
+    have hAvail : sumUnexpiredRemaining tx_time (sortLotsFefo (syncExpireSweep tx_time s.lots).1) =
+        availableBalance s.lots tx_time := by
+      unfold sortLotsFefo
+      rw [sumUnexpiredRemaining_sortBy]
+      unfold syncExpireSweep
+      rw [sweepSortedLots_preserves_unexpired]
+      exact sumUnexpiredRemaining_sortBy tx_time fefoLe s.lots
+    have hAlloc : ((fefoAllocate tx_time points (syncExpireSweep tx_time s.lots).1).2.1.map
+        RedeemAlloc.allocated_points).sum = points := by
+      unfold fefoAllocate
+      rw [fefoAllocateOnSorted_quantity, hAvail, Nat.min_eq_left hFunds]
+    simp only [stepFresh, beq_iff_eq, if_neg hNonzero, gt_iff_lt, if_neg (Nat.not_lt.mpr hFunds)]
+    cases hSweep : syncExpireSweep tx_time s.lots with
+    | mk swept sweepDeltas =>
+      rw [hSweep] at hAlloc
+      rcases hRedeem : fefoAllocate tx_time points swept with ⟨lots, allocs, deltas, rem⟩
+      rw [hRedeem] at hAlloc
+      exact ⟨True.intro, _, rfl, hAlloc⟩
+  · intro hFunds
+    simp [stepFresh, hNonzero, hFunds, rejectStep]
+
 /-- `fefoAllocateOnSorted` never allocates from any lot with `expires_at <= tx_time`:
     every `RedeemAlloc` produced has `tx_time < alloc.expires_at` (`¬(alloc.expires_at <= tx_time)`). -/
 theorem fefoAllocateOnSorted_allocs_unexpired (tx_time need : Nat) (lots : List PointLot) :
@@ -229,6 +405,34 @@ theorem refundSingleAlloc_bounded (remReq : Nat) (a : RedeemAlloc)
   dsimp only
   omega
 
+private theorem lifoRefundAllocs_zero (allocs : List RedeemAlloc) :
+    (lifoRefundAllocs 0 allocs).2 = [] := by
+  induction allocs with
+  | nil => rfl
+  | cons a as ih => simp [lifoRefundAllocs, refundSingleAlloc, ih]
+
+/-- The newest allocation supplies as much as possible before any points are restored to older lots. -/
+theorem refundFromRedeem_lifo (points : Nat) (older : List RedeemAlloc) (newest : RedeemAlloc) :
+    let capacity := newest.allocated_points - newest.returned_points
+    let give := min points capacity
+    let first := if give > 0 then [(newest.lot_id, give)] else []
+    (refundFromRedeem points (older ++ [newest])).2 =
+      first ++ (refundFromRedeem (points - capacity) older).2 ∧
+    (points ≤ capacity → (refundFromRedeem points (older ++ [newest])).2 = first) := by
+  dsimp only
+  have hRem : points - min points (newest.allocated_points - newest.returned_points) =
+      points - (newest.allocated_points - newest.returned_points) := by omega
+  have hOrder : (refundFromRedeem points (older ++ [newest])).2 =
+      (if 0 < min points (newest.allocated_points - newest.returned_points)
+        then [(newest.lot_id, min points (newest.allocated_points - newest.returned_points))] else [])
+      ++ (refundFromRedeem (points - (newest.allocated_points - newest.returned_points)) older).2 := by
+    simp only [refundFromRedeem, List.reverse_append, List.reverse_cons, List.reverse_nil,
+      List.nil_append, List.singleton_append, lifoRefundAllocs, refundSingleAlloc, hRem]
+    split <;> simp_all
+  refine ⟨hOrder, fun h => ?_⟩
+  rw [hOrder, Nat.sub_eq_zero_of_le h]
+  simp [refundFromRedeem, lifoRefundAllocs_zero]
+
 /-- LIFO refund across a list of allocations preserves `returned_points <= allocated_points`
     for every allocation entry. -/
 theorem lifoRefundAllocs_bounded (remReq : Nat) (allocs : List RedeemAlloc)
@@ -248,25 +452,37 @@ theorem lifoRefundAllocs_bounded (remReq : Nat) (allocs : List RedeemAlloc)
         fun x hx => hAll x (List.mem_cons_of_mem a hx)
       exact ih (remReq - (refundSingleAlloc remReq a).2) hTailAll a' hTail
 
-/-- Restoring `x` points to an already-expired lot (`lot.expires_at <= tx_time`)
-    leaves its unexpired point contribution at `tx_time` invariant (`0`),
-    sets `remaining_points = 0`, and increases `expired_points` by `x`. -/
+/-- Only the refunded points enter the expired bucket, even if the lot has not yet been swept. -/
+private theorem restoreLotAtTime_expired_state (tx_time x : Nat) (lot : PointLot)
+    (hExp : lot.expires_at ≤ tx_time) :
+    (restoreLotAtTime tx_time x lot).1 = { lot with expired_points := lot.expired_points + x } := by
+  by_cases hx : x = 0 <;>
+    simp [restoreLotAtTime, isUnexpired, Nat.not_lt.mpr hExp, hx]
+
+/-- An expired lot retains any pending remainder, which still contributes zero to availability. -/
 theorem restoreLotAtTime_post_exp (tx_time x : Nat) (lot : PointLot)
-    (hExp : lot.expires_at ≤ tx_time) (hRemZero : lot.remaining_points = 0) :
+    (hExp : lot.expires_at ≤ tx_time) :
     let (lot', _) := restoreLotAtTime tx_time x lot
-    lot'.remaining_points = 0 ∧
+    lot'.remaining_points = lot.remaining_points ∧
     lot'.expired_points = lot.expired_points + x ∧
     lotUnexpiredPoints tx_time lot' = lotUnexpiredPoints tx_time lot := by
-  have hNotUnexp : isUnexpired tx_time lot = false := by
-    unfold isUnexpired
-    exact decide_eq_false (Nat.not_lt.mpr hExp)
-  dsimp only [restoreLotAtTime]
-  split
-  · rename_i hx
-    have hxEq : x = 0 := beq_iff_eq.mp hx
-    subst hxEq
-    simp [hRemZero]
-  · simp [hNotUnexp, lotUnexpiredPoints, isUnexpired, Nat.not_lt.mpr hExp]
+  dsimp only
+  rw [restoreLotAtTime_expired_state tx_time x lot hExp]
+  simp [lotUnexpiredPoints, isUnexpired, Nat.not_lt.mpr hExp]
+
+/-- Once an expired refund target is reached with sweep budget remaining, its entire pending
+    remainder moves to the expired bucket, and the sweep emits exactly that amount as a debit. -/
+theorem sweep_expired_refund_remainder (refundTime sweepTime x budget : Nat)
+    (lot : PointLot) (tail : List PointLot)
+    (hExp : lot.expires_at ≤ refundTime) (hTime : refundTime ≤ sweepTime)
+    (hBudget : 0 < budget) (hPending : 0 < lot.remaining_points) :
+    sweepSortedLots sweepTime budget ((restoreLotAtTime refundTime x lot).1 :: tail) =
+      let (lots, deltas) := sweepSortedLots sweepTime (budget - 1) tail
+      ({ lot with remaining_points := 0,
+                  expired_points := lot.expired_points + x + lot.remaining_points } :: lots,
+       ⟨lot.lot_id, -(Int.ofNat lot.remaining_points), "EXPIRE_SWEEP"⟩ :: deltas) := by
+  rw [restoreLotAtTime_expired_state refundTime x lot hExp]
+  simp [sweepSortedLots, hBudget, hPending, Nat.le_trans hExp hTime]
 
 /-- Applying a post-expiration restoration to a lot in `lots` where `expires_at <= tx_time`
     leaves `availableBalance` at `tx_time` invariant. -/
@@ -292,7 +508,6 @@ theorem applyRestoreToLots_post_exp_neutral (tx_time : Nat) (target_lot_id : Str
       · rfl
       · simp only [sumUnexpiredRemaining, lotUnexpiredPoints, isUnexpired,
           decide_eq_false (Nat.not_lt.mpr hlExp)]
-        rfl
     · simp only [sumUnexpiredRemaining]
       have hTail : ∀ l' ∈ ls, l'.lot_id = target_lot_id → l'.expires_at ≤ tx_time :=
         fun l' hl' => hExp l' (List.mem_cons_of_mem l hl')
@@ -305,23 +520,18 @@ theorem applyRestoreToLots_post_exp_neutral (tx_time : Nat) (target_lot_id : Str
 theorem partial_refund_bounded_and_post_exp_neutral
     (tx_time remReq x : Nat) (allocs : List RedeemAlloc) (lot : PointLot) (lots : List PointLot)
     (hAllocs : ∀ a ∈ allocs, a.returned_points ≤ a.allocated_points)
-    (hLotExp : lot.expires_at ≤ tx_time) (hLotRem : lot.remaining_points = 0)
+    (hLotExp : lot.expires_at ≤ tx_time)
     (hLotsExp : ∀ l ∈ lots, l.lot_id = lot.lot_id → l.expires_at ≤ tx_time) :
     (∀ a' ∈ (lifoRefundAllocs remReq allocs).1, a'.returned_points ≤ a'.allocated_points) ∧
-    (restoreLotAtTime tx_time x lot).1.remaining_points = 0 ∧
+    (restoreLotAtTime tx_time x lot).1.remaining_points = lot.remaining_points ∧
     (restoreLotAtTime tx_time x lot).1.expired_points = lot.expired_points + x ∧
     lotUnexpiredPoints tx_time (restoreLotAtTime tx_time x lot).1 = lotUnexpiredPoints tx_time lot ∧
     availableBalance (applyRestoreToLots tx_time lot.lot_id x lots).1 tx_time =
       availableBalance lots tx_time := by
-  have hPost := restoreLotAtTime_post_exp tx_time x lot hLotExp hLotRem
+  have hPost := restoreLotAtTime_post_exp tx_time x lot hLotExp
   exact ⟨lifoRefundAllocs_bounded remReq allocs hAllocs,
     hPost.1, hPost.2.1, hPost.2.2,
-    applyRestoreToLots_post_exp_balance_invariant⟩
-where
-  applyRestoreToLots_post_exp_balance_invariant :
-      availableBalance (applyRestoreToLots tx_time lot.lot_id x lots).1 tx_time =
-        availableBalance lots tx_time :=
-    applyRestoreToLots_post_exp_neutral tx_time lot.lot_id x lots hLotsExp
+    applyRestoreToLots_post_exp_neutral tx_time lot.lot_id x lots hLotsExp⟩
 
 /-!
   ## Theorem ④: Clawback Accounting Identity
@@ -344,6 +554,116 @@ theorem computeClawback_spec (c rem exp : Nat) :
     u + e + s = c ∧ u ≤ rem ∧ e ≤ exp := by
   unfold computeClawback
   exact clawback_accounting_identity c rem exp
+
+private theorem findClawbackLot_original {ref target : String} {lots : List PointLot}
+    {lot : PointLot} (hFound : findClawbackLot ref target lots = some lot) :
+    lot ∈ lots ∧ lot.source_is_earn = true ∧ lot.source_tx_id = ref ∧
+      (target = "" ∨ lot.lot_id = target) := by
+  induction lots with
+  | nil => simp [findClawbackLot] at hFound
+  | cons head tail ih =>
+    by_cases hMatch : matchesClawbackTarget ref target head = true
+    · simp only [findClawbackLot, hMatch, if_true, Option.some.injEq] at hFound
+      subst lot
+      simp only [matchesClawbackTarget, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hMatch
+      exact ⟨List.mem_cons_self head tail, hMatch.1.1, hMatch.1.2, hMatch.2⟩
+    · simp only [findClawbackLot, if_neg hMatch] at hFound
+      rcases ih hFound with ⟨hMem, hOriginal⟩
+      exact ⟨List.mem_cons_of_mem _ hMem, hOriginal⟩
+
+/-- A fresh clawback can post only against the original Earn and within the cumulative lot cap. -/
+theorem clawback_step_admission (s : WalletState) (stepNo tx_time points : Nat)
+    (key tx_id ref target : String) :
+    let (next, output) := stepFresh s (.Clawback stepNo key tx_time tx_id ref target points)
+    (output.status = "OK" →
+      0 < points ∧ ∃ lot ∈ s.lots,
+        lot.source_is_earn = true ∧ lot.source_tx_id = ref ∧
+        (target = "" ∨ lot.lot_id = target) ∧ lot.clawed_back_points + points ≤ lot.initial_points) ∧
+    (output.status = "ERROR" →
+      output.deltas = [] ∧ next = { s with idempotency_records := next.idempotency_records }) := by
+  dsimp only
+  by_cases hPoints : points = 0
+  · simp [stepFresh, hPoints, rejectStep]
+  · cases hFound : findClawbackLot ref target s.lots with
+    | none => simp [stepFresh, hPoints, hFound, rejectStep]
+    | some lot =>
+      by_cases hCap : lot.clawed_back_points + points > lot.initial_points
+      · simp [stepFresh, hPoints, hFound, hCap, rejectStep]
+      · have hEligible := findClawbackLot_original hFound
+        simp only [stepFresh, beq_iff_eq, if_neg hPoints, hFound, if_neg hCap]
+        cases syncExpireSweep tx_time s.lots with
+        | mk swept sweepDeltas =>
+          rcases applyClawbackToLots ref target points swept with ⟨lots, deltas, debt⟩
+          refine ⟨fun _ => ⟨Nat.pos_of_ne_zero hPoints, lot, hEligible.1, hEligible.2.1, hEligible.2.2.1,
+            hEligible.2.2.2, Nat.le_of_not_lt hCap⟩, ?_⟩
+          simp
+
+/-- An adjustment credit adds exactly its points to the lot, but not to spendable points after expiry. -/
+theorem creditAdjustment_spec (tx_time points : Nat) (lot : PointLot) (h : LotConserved lot) :
+    let credited := creditAdjustment tx_time points lot
+    LotConserved credited ∧
+    credited.initial_points = lot.initial_points + points ∧
+    credited.remaining_points + credited.expired_points =
+      lot.remaining_points + lot.expired_points + points ∧
+    lotUnexpiredPoints tx_time credited =
+      lotUnexpiredPoints tx_time lot + (if tx_time < lot.expires_at then points else 0) := by
+  dsimp only
+  unfold creditAdjustment
+  unfold LotConserved at h
+  split <;> rename_i hExpiry <;>
+    simp [LotConserved, lotUnexpiredPoints, isUnexpired, hExpiry] <;> omega
+
+/-- A successful adjustment debit spends exactly the requested amount from a live lot. -/
+theorem debitAdjustment_spec (tx_time points : Nat) (lot : PointLot) (h : LotConserved lot) :
+    match debitAdjustment tx_time points lot with
+    | .error code =>
+      (code = "LOT_NOT_FOUND" ∧ lot.expires_at ≤ tx_time) ∨
+      (code = "INSUFFICIENT_BALANCE" ∧ lot.remaining_points < points)
+    | .ok debited =>
+      tx_time < lot.expires_at ∧ LotConserved debited ∧
+      debited.remaining_points + points = lot.remaining_points ∧
+      debited.initial_points = lot.initial_points ∧ debited.expired_points = lot.expired_points := by
+  by_cases hExpiry : lot.expires_at ≤ tx_time
+  · simp [debitAdjustment, hExpiry]
+  · by_cases hFunds : lot.remaining_points < points
+    · simp [debitAdjustment, hExpiry, hFunds]
+    · simp only [debitAdjustment, if_neg hExpiry, if_neg hFunds]
+      have hBound : points ≤ lot.remaining_points := Nat.le_of_not_lt hFunds
+      exact ⟨Nat.lt_of_not_le hExpiry, redeem_lot_preserves_conserved lot points h,
+        Nat.sub_add_cancel hBound, by trivial, by trivial⟩
+
+theorem sweepSortedLots_budget (tx_time budget : Nat) (lots : List PointLot) :
+    (sweepSortedLots tx_time budget lots).2.length ≤ budget := by
+  induction lots generalizing budget with
+  | nil => exact Nat.zero_le budget
+  | cons lot rest ih =>
+    simp only [sweepSortedLots]
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true, decide_eq_true_eq, gt_iff_lt] at h
+      simp only [List.length_cons]
+      have := ih (budget - 1)
+      omega
+    · exact ih budget
+
+/-- The explicit sweep posts one step without spending unexpired points or exceeding the sweep bound. -/
+theorem expireSweep_step_spec (s : WalletState) (stepNo tx_time : Nat) (key tx_id : String) :
+    let (next, output) := stepFresh s (.ExpireSweep stepNo key tx_time tx_id)
+    next.wallet_seq = s.wallet_seq + 1 ∧
+    output.available_balance = availableBalance s.lots tx_time ∧
+    output.deltas.length ≤ maxSyncExpireLots := by
+  have hBalance : availableBalance (syncExpireSweep tx_time s.lots).1 tx_time =
+      availableBalance s.lots tx_time := by
+    unfold availableBalance syncExpireSweep
+    rw [sweepSortedLots_preserves_unexpired]
+    exact sumUnexpiredRemaining_sortBy tx_time fefoLe s.lots
+  have hBudget : (syncExpireSweep tx_time s.lots).2.length ≤ maxSyncExpireLots :=
+    sweepSortedLots_budget tx_time maxSyncExpireLots (sortLotsFefo s.lots)
+  simp only [stepFresh, finishLotStep, Command.txTime]
+  cases h : syncExpireSweep tx_time s.lots with
+  | mk lots deltas =>
+    rw [h] at hBalance hBudget
+    exact ⟨True.intro, hBalance, hBudget⟩
 
 /-!
   ## Helper Lemmas & Theorem ⑤: Idempotency
@@ -393,7 +713,18 @@ theorem stepFresh_records_key (s : WalletState) (cmd : Command) :
         split
         · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
         · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+  · -- AdminAdjust
+    split
+    · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+    · cases syncExpireSweep _ s.lots
+      dsimp only
+      split
+      · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+      · split
+        · exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
+        · split <;> exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
   · -- ExpireSweep
+    cases syncExpireSweep _ s.lots
     exact ⟨_, findIdempotencyRecord_cons_self _ _, rfl⟩
 
 /-- Direct replay lemma: if `cmd.idempotencyKey` is already recorded in `s.idempotency_records`

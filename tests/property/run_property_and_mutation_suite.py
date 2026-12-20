@@ -68,6 +68,18 @@ def redeem(tx_time, points):
     return dict(kind="Redeem", tx_time=tx_time, points=points)
 
 
+def clawback(tx_time, ref_tx_id, points, **metadata):
+    return dict(kind="Clawback", tx_time=tx_time, ref_tx_id=ref_tx_id, points=points, **metadata)
+
+
+def adjust(tx_time, lot_id, points, **metadata):
+    return dict(kind="AdminAdjust", tx_time=tx_time, lot_id=lot_id, points=points, **metadata)
+
+
+def sweep(tx_time):
+    return dict(kind="ExpireSweep", tx_time=tx_time, points=0)
+
+
 def boundary_cases():
     return [
         (make_trace("integer", 90001,
@@ -82,28 +94,114 @@ def boundary_cases():
         (make_trace("fefo-lifo", 90003,
                     earn(100, "L2", 200, 500), earn(100, "L1", 200, 500), redeem(120, 250),
                     dict(kind="PartialReturn", tx_time=130, ref_tx_id="tx-3", points=25),
-                    dict(kind="PartialReturn", tx_time=500, ref_tx_id="tx-3", points=25)),
+                    dict(kind="PartialReturn", tx_time=500, ref_tx_id="tx-3", points=30),
+                    dict(kind="PartialReturn", tx_time=501, ref_tx_id="tx-3", points=201)),
          lambda steps: [d["lot_id"] for d in steps[2]["deltas"]] == ["L1", "L2"]
          and steps[3]["deltas"] == [{"lot_id": "L2", "delta": 25, "reason": "RETURN_RESTORE"}]
-         and [d["reason"] for d in steps[4]["deltas"]][-2:] == ["RETURN_RESTORE", "IMMEDIATE_EXPIRE"]
-         and steps[4]["available_balance"] == 0),
+         and steps[4]["deltas"][-4:] == [
+             {"lot_id": "L2", "delta": 25, "reason": "RETURN_RESTORE"},
+             {"lot_id": "L2", "delta": -25, "reason": "IMMEDIATE_EXPIRE"},
+             {"lot_id": "L1", "delta": 5, "reason": "RETURN_RESTORE"},
+             {"lot_id": "L1", "delta": -5, "reason": "IMMEDIATE_EXPIRE"},
+         ]
+         and steps[4]["available_balance"] == 0
+         and steps[5]["error_code"] == "REFUND_EXCEEDS_SPENT"
+         and steps[5]["wallet_seq"] == steps[4]["wallet_seq"] and not steps[5]["deltas"]),
         (make_trace("clawback", 90004,
                     earn(100, "L1", 100, 200), redeem(150, 90),
-                    dict(kind="Clawback", tx_time=200, ref_tx_id="tx-1", target_lot_id="L1", points=75),
+                    dict(kind="Clawback", tx_time=199, ref_tx_id="tx-1", target_lot_id="L1", points=5),
+                    dict(kind="Clawback", tx_time=200, ref_tx_id="tx-1", target_lot_id="L1", points=70),
                     dict(kind="Clawback", tx_time=201, ref_tx_id="tx-1", target_lot_id="L1", points=26)),
-         lambda steps: steps[2]["review_debt_total"] == 65
-         and steps[3]["error_code"] == "CLAWBACK_EXCEEDS_EARNED"),
+         lambda steps: steps[2]["deltas"] == [{"lot_id": "L1", "delta": -5, "reason": "CLAWBACK_UNUSED"}]
+         and steps[2]["review_debt_total"] == 0
+         and steps[3]["deltas"] == [
+             {"lot_id": "L1", "delta": -5, "reason": "EXPIRE_SWEEP"},
+             {"lot_id": "L1", "delta": 0, "reason": "CLAWBACK_EXPIRED_OFFSET"},
+         ]
+         and steps[3]["lots"][0]["expired_points"] == 0 and steps[3]["review_debt_total"] == 65
+         and steps[4]["error_code"] == "CLAWBACK_EXCEEDS_EARNED"),
         (make_trace("idempotency", 90005,
                     earn(100, "L1", 50, 200),
                     {**earn(101, "L1", 50, 200), "idempotency_key": "k-1", "tx_id": "tx-1"},
-                    {**earn(101, "L1", 51, 200), "idempotency_key": "k-1", "tx_id": "tx-1"}),
-         lambda steps: steps[1]["idempotent_replay"] and not steps[1]["deltas"]
-         and steps[2]["error_code"] == "IDEMPOTENCY_CONFLICT"
+                    {**earn(101, "L1", 51, 200), "idempotency_key": "k-1", "tx_id": "tx-1"},
+                    {**earn(200, "L1", 50, 200), "idempotency_key": "k-1", "tx_id": "tx-1"},
+                    redeem(201, 51), {**redeem(202, 51), "idempotency_key": "k-5", "tx_id": "tx-5"}),
+         lambda steps: [s["idempotent_replay"] for s in steps] == [False, True, False, True, False, True]
+         and [s["error_code"] for s in steps] == [
+             None, None, "IDEMPOTENCY_CONFLICT", None, "INSUFFICIENT_BALANCE", "INSUFFICIENT_BALANCE",
+         ]
+         and all(not s["deltas"] and s["available_balance"] == 50 for s in steps[1:])
          and all(s["wallet_seq"] == 1 for s in steps)),
         (make_trace("bounded-sweep", 90006,
-                    *(earn(100, f"L{i:03}", 10, 200) for i in range(55)), earn(200, "L999", 25, 300)),
-         lambda steps: steps[-1]["available_balance"] == 25
-         and sum(d["reason"] == "EXPIRE_SWEEP" for d in steps[-1]["deltas"]) == 50),
+                    *(earn(100, f"L{i:03}", 10, 200) for i in range(55)),
+                    earn(100, "L999", 25, 300), redeem(200, 25)),
+         lambda steps: steps[-1]["available_balance"] == 0
+         and sum(d["reason"] == "EXPIRE_SWEEP" for d in steps[-1]["deltas"]) == 50
+         and steps[-1]["deltas"][-1] == {"lot_id": "L999", "delta": -25, "reason": "REDEEM_FEFO"}),
+        (make_trace("adjustment", 90007,
+                    adjust(100, "L1", 40, expires_at=200, actor_id="operator", approver_id="approver"),
+                    adjust(120, "L1", 10, expires_at=999),
+                    adjust(199, "L1", -15), adjust(199, "L1", -36),
+                    adjust(199, "L1", -(2**63)),
+                    adjust(200, "L1", 0), adjust(200, "L1", 7),
+                    adjust(200, "L2", 6, expires_at=200)),
+         lambda steps: [s["error_code"] for s in steps] ==
+         [None, None, None, "INSUFFICIENT_BALANCE", "INSUFFICIENT_BALANCE", "INVALID_POINTS", None, None]
+         and [s["available_balance"] for s in steps] == [40, 50, 35, 35, 35, 35, 0, 0]
+         and [s["wallet_seq"] for s in steps] == [1, 2, 3, 3, 3, 3, 4, 5]
+         and steps[2]["deltas"] == [{"lot_id": "L1", "delta": -15, "reason": "ADMIN_ADJUST"}]
+         and steps[-2]["deltas"] == [
+             {"lot_id": "L1", "delta": -35, "reason": "EXPIRE_SWEEP"},
+             {"lot_id": "L1", "delta": 7, "reason": "ADMIN_ADJUST"},
+         ]
+         and [lot["expired_points"] for lot in steps[-1]["lots"]] == [42, 6]),
+        (make_trace("adjustment-expired-debit", 90009, earn(100, "L1", 40, 200),
+                    adjust(199, "missing", -1), adjust(200, "L1", -1)),
+         lambda steps: [s["error_code"] for s in steps] == [None, "LOT_NOT_FOUND", "LOT_NOT_FOUND"]
+         and all(s["wallet_seq"] == 1 and s["available_balance"] == 40 and not s["deltas"] for s in steps[1:])),
+        (make_trace("explicit-sweep", 90008,
+                    *(earn(100, f"L{i:03}", 10, 200) for i in reversed(range(51))),
+                    earn(100, "L999", 25, 300), sweep(200),
+                    {**sweep(201), "idempotency_key": "k-53", "tx_id": "tx-53"}, sweep(202), sweep(203)),
+         lambda steps:
+         [d["lot_id"] for d in steps[-4]["deltas"]] == [f"L{i:03}" for i in range(50)]
+         and all(d["reason"] == "EXPIRE_SWEEP" and d["delta"] == -10 for d in steps[-4]["deltas"])
+         and steps[-3]["idempotent_replay"] and not steps[-3]["deltas"]
+         and steps[-2]["deltas"] == [{"lot_id": "L050", "delta": -10, "reason": "EXPIRE_SWEEP"}]
+         and not steps[-1]["deltas"]
+         and [s["wallet_seq"] for s in steps[-4:]] == [53, 53, 54, 55]
+         and all(s["available_balance"] == 25 for s in steps[-4:])),
+        (make_trace("fefo-order", 90010,
+                    earn(100, "A-later-expiry", 10, 500), earn(110, "z-older", 10, 400),
+                    earn(120, "a-tie", 10, 400), earn(120, "B-tie", 10, 400), redeem(130, 35)),
+         lambda steps: steps[-1]["deltas"] == [
+             {"lot_id": lot_id, "delta": delta, "reason": "REDEEM_FEFO"}
+             for lot_id, delta in (("z-older", -10), ("B-tie", -10), ("a-tie", -10), ("A-later-expiry", -5))
+         ] and steps[-1]["available_balance"] == 5),
+        (make_trace("redeem-quantity", 90011,
+                    earn(100, "expired", 25, 200), earn(100, "live", 35, 500), redeem(200, 36), redeem(201, 35)),
+         lambda steps: steps[2]["error_code"] == "INSUFFICIENT_BALANCE" and not steps[2]["deltas"]
+         and all(steps[2][field] == steps[1][field] for field in ("lots", "wallet_seq", "available_balance"))
+         and steps[3]["status"] == "OK" and steps[3]["available_balance"] == 0
+         and steps[3]["deltas"] == [
+             {"lot_id": "expired", "delta": -25, "reason": "EXPIRE_SWEEP"},
+             {"lot_id": "live", "delta": -35, "reason": "REDEEM_FEFO"},
+         ]),
+        (make_trace("clawback-admission", 90012,
+                    earn(100, "L1", 40, 500), earn(100, "L2", 25, 500), adjust(101, "A", 10),
+                    clawback(102, "tx-1", 1, target_lot_id="L2"),
+                    clawback(102, "missing", 1, target_lot_id="L1"),
+                    clawback(102, "tx-3", 1, target_lot_id="A"),
+                    adjust(103, "L1", 5), clawback(104, "tx-1", 15),
+                    clawback(105, "tx-1", 30, target_lot_id="L1"), clawback(106, "tx-1", 1)),
+         lambda steps: [s["error_code"] for s in steps] ==
+         [None, None, None, "LOT_NOT_FOUND", "LOT_NOT_FOUND", "LOT_NOT_FOUND", None, None, None,
+          "CLAWBACK_EXCEEDS_EARNED"]
+         and [s["wallet_seq"] for s in steps] == [1, 2, 3, 3, 3, 3, 4, 5, 6, 6]
+         and [s["available_balance"] for s in steps] == [40, 65, 75, 75, 75, 75, 80, 65, 35, 35]
+         and steps[7]["deltas"] == [{"lot_id": "L1", "delta": -15, "reason": "CLAWBACK_UNUSED"}]
+         and steps[8]["deltas"] == [{"lot_id": "L1", "delta": -30, "reason": "CLAWBACK_UNUSED"}]
+         and steps[9]["lots"] == steps[8]["lots"] and not steps[9]["deltas"]),
     ]
 
 

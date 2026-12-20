@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   formal-lean4:
@@ -14,19 +19,33 @@ jobs:
       - name: Install Lean 4 (elan)
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build Lean 4 specification, verify zero sorry/axiom, and check oracle version
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build the Lean specification and kernel-check required proof dependencies
+        shell: bash
         working-directory: formal
         run: |
           lake build
-          ! grep -rnw "sorry" LoyaltySpec/
-          ! grep -rnw "axiom" LoyaltySpec/
+          lake env lean LoyaltySpec/ReleaseProofs.lean | tee "$RUNNER_TEMP/lean-proofs.json"
           ./.lake/build/bin/loyalty-oracle --version
+      - name: Verify release proof and coverage rejection paths
+        run: python3 -m unittest discover -s tests/property -p 'test_release_*.py'
+      - name: Verify staging load and release evidence checks
+        env:
+          PYTHONPATH: tests/staging-receiver
+        run: python3 -m unittest discover -s tests/load -p 'test_*.py'
+      - name: Upload checked Lean proof dependencies
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-release-proofs
+          path: ${{ runner.temp }}/lean-proofs.json
+          overwrite: true
+          if-no-files-found: error
       - name: Upload Lean 4 loyalty-oracle binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: lean4-oracle-linux-x64
           path: formal/.lake/build/bin/loyalty-oracle
+          overwrite: true
           if-no-files-found: error
 
   rust-and-pg-integration:
@@ -71,25 +90,30 @@ jobs:
       - name: Run Rust tests against PostgreSQL 17
         shell: bash
         run: cargo test --locked --workspace -- --nocapture 2>&1 | tee "$RUNNER_TEMP/rust-postgresql.log"
-      - name: Build release binaries (core-oracle & loyalty-api)
+      - name: Build release binaries
         run: |
           cargo build --locked --release --workspace
           ./target/release/core-oracle --version
-      - name: Verify authenticated BFF to API to PostgreSQL across API process restart
+      - name: Verify API persistence and HTTPS Outbox delivery with release binaries
         shell: bash
         env:
           LEDGER_E2E_API_BINARY: ./target/release/loyalty-api
           LEDGER_E2E_PG_DSN: host=/tmp/loyalty-ci-pg-socket user=loyalty_http_ci dbname=loyalty_test
+          OUTBOX_E2E_WORKER_BINARY: ./target/release/loyalty-worker
+          OUTBOX_E2E_PG_DSN: host=/tmp/loyalty-ci-pg-socket user=loyalty_outbox_ci dbname=loyalty_test
         run: |
           psql "$PG_DSN" -X -v ON_ERROR_STOP=1 \
             -c 'CREATE ROLE loyalty_http_ci LOGIN NOINHERIT NOBYPASSRLS' \
-            -c 'GRANT loyalty_app_role TO loyalty_http_ci'
+            -c 'GRANT loyalty_app_role TO loyalty_http_ci' \
+            -c 'CREATE ROLE loyalty_outbox_ci LOGIN NOINHERIT NOBYPASSRLS' \
+            -c 'GRANT loyalty_outbox_role TO loyalty_outbox_ci'
           node web/e2e/run_e2e_tests.mjs 2>&1 | tee "$RUNNER_TEMP/production-http.log"
       - name: Upload PostgreSQL and HTTP test evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: api-and-pgtap-evidence
+          overwrite: true
           path: |
             ${{ runner.temp }}/pgtap.log
             ${{ runner.temp }}/rust-postgresql.log
@@ -98,6 +122,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rust-binaries-linux-x64
+          overwrite: true
           path: |
             target/release/core-oracle
             target/release/loyalty-api
@@ -134,11 +159,18 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loyalty_test
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download Lean 4 loyalty-oracle binary
         uses: actions/download-artifact@v4
         with:
           name: lean4-oracle-linux-x64
           path: formal/.lake/build/bin
+      - name: Download checked Lean proof dependencies from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: lean-release-proofs
+          path: ${{ runner.temp }}
       - name: Download Rust release binaries
         uses: actions/download-artifact@v4
         with:
@@ -175,12 +207,68 @@ jobs:
           python3 tests/property/run_property_and_mutation_suite.py \
             --pg-dsn "$PG_DSN" --tlc-jar "$RUNNER_TEMP/tla2tools.jar" \
             --evidence-out "$RUNNER_TEMP/property-mutation-tlc.json"
+      - name: Require differential and mutation evidence
+        run: |
+          test -s "$RUNNER_TEMP/model-differential.json"
+          test -s "$RUNNER_TEMP/property-mutation-tlc.json"
       - name: Upload model differential and source mutation evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: model-and-mutation-evidence
+          overwrite: true
           path: |
             ${{ runner.temp }}/model-differential.json
             ${{ runner.temp }}/property-mutation-tlc.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install staging receiver and disk-backed Table emulator dependencies
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lean-gate-python"
+          "$RUNNER_TEMP/lean-gate-python/bin/python" -m pip install -r tests/staging-receiver/requirements.txt
+          npm install --prefix "$RUNNER_TEMP/lean-gate-azurite" --ignore-scripts --no-audit --no-fund azurite@3.35.0
+          echo "$RUNNER_TEMP/lean-gate-azurite/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Provision isolated Oracle Free Lite for legacy conformance
+        shell: bash
+        timeout-minutes: 12
+        run: bash .github/scripts/legacy-oracle-fixture.sh start
+      - name: Require full Lean obligation coverage through production implementation
+        shell: bash
+        run: |
+          bash .github/scripts/legacy-oracle-fixture.sh run \
+            "$RUNNER_TEMP/lean-gate-python/bin/python" tests/property/check_release_conformance.py \
+            --expected-sha "$GITHUB_SHA" \
+            --proofs "$RUNNER_TEMP/lean-proofs.json" \
+            --pg-dsn "$PG_DSN" \
+            --evidence-out "$RUNNER_TEMP/lean-release-conformance.json"
+      - name: Remove isolated Oracle conformance fixture
+        if: always()
+        shell: bash
+        timeout-minutes: 2
+        run: bash .github/scripts/legacy-oracle-fixture.sh cleanup
+      - name: Upload Lean implementation conformance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-release-conformance-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lean-release-conformance.json
+          if-no-files-found: error
+
+  lean-release-gate:
+    name: Lean release gate
+    if: ${{ always() }}
+    needs: [formal-lean4, rust-and-pg-integration, bff-and-e2e-fault-injection, diff-harness-and-property-strict]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject failed, skipped, or cancelled prerequisites
+        env:
+          LEAN: ${{ needs.formal-lean4.result }}
+          INTEGRATION: ${{ needs.rust-and-pg-integration.result }}
+          BFF: ${{ needs.bff-and-e2e-fault-injection.result }}
+          CONFORMANCE: ${{ needs.diff-harness-and-property-strict.result }}
+        run: |
+          printf 'Lean=%s integration=%s BFF=%s conformance=%s\n' "$LEAN" "$INTEGRATION" "$BFF" "$CONFORMANCE"
+          [[ "$LEAN" == success && "$INTEGRATION" == success && "$BFF" == success && "$CONFORMANCE" == success ]]
 

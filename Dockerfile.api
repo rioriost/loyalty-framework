@@ -6,15 +6,17 @@ COPY crates ./crates
 COPY contracts ./contracts
 RUN cargo build --locked --release --bin loyalty-api --bin core-oracle
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/* \
+FROM ubuntu:24.04
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3t64 && rm -rf /var/lib/apt/lists/* \
     && groupadd -r appuser && useradd -r -g appuser appuser
 WORKDIR /app
-COPY --from=builder /app/target/release/loyalty-api /usr/local/bin/loyalty-api
-COPY --from=builder /app/target/release/core-oracle /usr/local/bin/core-oracle
-COPY contracts ./contracts
+COPY --from=builder --chown=appuser:appuser /app/target/release/loyalty-api /usr/local/bin/loyalty-api
+COPY --from=builder --chown=appuser:appuser /app/target/release/core-oracle /usr/local/bin/core-oracle
+COPY --chown=appuser:appuser contracts ./contracts
 USER appuser
-ENV PORT=8080
-ENV HOST=0.0.0.0
+ENV LOYALTY_API_MODE=production PORT=8080 HOST=0.0.0.0
 EXPOSE 8080
+ARG RELEASE_SOURCE_SHA
+LABEL org.opencontainers.image.revision="${RELEASE_SOURCE_SHA}"
 CMD ["loyalty-api"]

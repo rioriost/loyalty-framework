@@ -248,6 +248,14 @@ impl PostgresLedgerRepository {
                     Some("L0006") => ApiError::LedgerConflict("DUPLICATE_LOT_ID"),
                     Some("L0007") => ApiError::LedgerConflict("LOT_NOT_FOUND"),
                     Some("22003") => ApiError::LedgerConflict("POINTS_OUT_OF_RANGE"),
+                    Some("22023")
+                        if error.as_db_error().map(|err| err.message())
+                            == Some("POSTING_IDENTIFIERS_REQUIRED") =>
+                    {
+                        ApiError::BadRequest(
+                            "A nonempty transaction ID and idempotency key are required".into(),
+                        )
+                    }
                     _ => database_error("Execute ledger write", error),
                 },
             )?;
@@ -273,31 +281,31 @@ impl PostgresLedgerRepository {
             .await
             .map_err(|error| database_error("Begin wallet snapshot", error))?;
         enter_tenant(&tx, tenant_id).await?;
-        let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&tenant_id, &wallet_id];
-        let row = tx.query_opt("SELECT to_jsonb(w)::text FROM loyalty.wallet w WHERE tenant_id = $1 AND wallet_id = $2", args)
-            .await.map_err(|error| database_error("Read wallet", error))?
-            .ok_or_else(|| ApiError::NotFound(format!("wallet {wallet_id}")))?;
-        let summary = decode(row.get(0))?;
-        let lots = tx.query_one(
-            "SELECT COALESCE(jsonb_agg(jsonb_build_object('lot_id', lot_id, 'earned_at', earned_epoch,
-                    'expires_at', expires_epoch, 'initial_points', initial_points,
-                    'remaining_points', remaining_points, 'expired_points', expired_points) ORDER BY lot_id), '[]')::text
-               FROM loyalty.point_lot WHERE tenant_id = $1 AND wallet_id = $2",
-            args,
-        ).await.map_err(|error| database_error("Read wallet lots", error))?;
-        let transactions = tx
-            .query_one(
-                "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.wallet_seq), '[]')::text
-             FROM (SELECT * FROM loyalty.transaction_record WHERE tenant_id = $1 AND wallet_id = $2
-                   ORDER BY wallet_seq DESC LIMIT 50) t",
-                args,
+        let statement = tx
+            .prepare_cached(
+                "SELECT to_jsonb(w)::text,
+                        (SELECT COALESCE(jsonb_agg(jsonb_build_object('lot_id', lot_id,
+                                    'earned_at', earned_epoch, 'expires_at', expires_epoch,
+                                    'initial_points', initial_points, 'remaining_points', remaining_points,
+                                    'expired_points', expired_points) ORDER BY lot_id), '[]')::text
+                           FROM loyalty.point_lot WHERE tenant_id = $1 AND wallet_id = $2),
+                        (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.wallet_seq), '[]')::text
+                           FROM (SELECT * FROM loyalty.transaction_record
+                                  WHERE tenant_id = $1 AND wallet_id = $2
+                                  ORDER BY wallet_seq DESC LIMIT 50) t)
+                   FROM loyalty.wallet w WHERE w.tenant_id = $1 AND w.wallet_id = $2",
             )
             .await
-            .map_err(|error| database_error("Read wallet history", error))?;
+            .map_err(|error| database_error("Prepare wallet snapshot", error))?;
+        let row = tx
+            .query_opt(&statement, &[&tenant_id, &wallet_id])
+            .await
+            .map_err(|error| database_error("Read wallet snapshot", error))?
+            .ok_or_else(|| ApiError::NotFound(format!("wallet {wallet_id}")))?;
         let out = StoredWallet {
-            summary,
-            lots: decode(lots.get(0))?,
-            transactions: decode(transactions.get(0))?,
+            summary: decode(row.get(0))?,
+            lots: decode(row.get(1))?,
+            transactions: decode(row.get(2))?,
         };
         tx.commit()
             .await
