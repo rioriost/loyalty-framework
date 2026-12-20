@@ -6,8 +6,12 @@ use axum::{
     response::Response,
 };
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const ADJUSTMENT_APPROVAL_HEADER: &str = "x-adjustment-approval";
+const ADJUSTMENT_APPROVAL_ROLE: &str = "loyalty.adjust.approve";
+const MAX_APPROVAL_LIFETIME_SECS: u64 = 300;
 
 #[derive(Clone)]
 pub struct ProductionAuth {
@@ -21,13 +25,23 @@ struct Claims {
     sub: String,
     tenant_id: String,
     roles: Vec<String>,
-    approval: Option<Approval>,
 }
 
 #[derive(Deserialize)]
-struct Approval {
-    approver_id: String,
+struct ApprovalClaims {
+    #[serde(flatten)]
+    principal: Claims,
+    actor_id: String,
+    iat: u64,
+    exp: u64,
     adjustment: AdjustmentRequest,
+}
+
+#[derive(Clone)]
+pub(crate) struct VerifiedAdjustmentApproval {
+    pub(crate) actor_id: String,
+    pub(crate) approver_id: String,
+    pub(crate) adjustment: AdjustmentRequest,
 }
 
 impl ProductionAuth {
@@ -60,6 +74,49 @@ impl ProductionAuth {
             stamp_tenant,
         })
     }
+
+    fn verify_adjustment_approval(
+        &self,
+        request: &Request,
+        actor: &Claims,
+    ) -> Result<VerifiedAdjustmentApproval, ApiError> {
+        let mut values = request.headers().get_all(ADJUSTMENT_APPROVAL_HEADER).iter();
+        let token = values
+            .next()
+            .filter(|_| values.next().is_none())
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ApiError::SegregationOfDutiesViolation)?;
+        let approval = decode::<ApprovalClaims>(token, &self.key, &self.validation)
+            .map_err(|_| ApiError::SegregationOfDutiesViolation)?
+            .claims;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ApiError::SegregationOfDutiesViolation)?
+            .as_secs();
+        let approver = approval.principal;
+        if !valid_id(&approver.sub)
+            || approver.sub == actor.sub
+            || approver.tenant_id != actor.tenant_id
+            || approval.actor_id != actor.sub
+            || !approver
+                .roles
+                .iter()
+                .any(|role| role == ADJUSTMENT_APPROVAL_ROLE)
+            || !approval
+                .exp
+                .checked_sub(approval.iat)
+                .is_some_and(|lifetime| (1..=MAX_APPROVAL_LIFETIME_SECS).contains(&lifetime))
+            || approval.iat > now
+            || approval.exp <= now
+        {
+            return Err(ApiError::SegregationOfDutiesViolation);
+        }
+        Ok(VerifiedAdjustmentApproval {
+            actor_id: actor.sub.clone(),
+            approver_id: approver.sub,
+            adjustment: approval.adjustment,
+        })
+    }
 }
 
 fn valid_id(value: &str) -> bool {
@@ -68,28 +125,6 @@ fn valid_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@' | b':'))
-}
-
-pub(crate) fn adjustment_digest(request: &AdjustmentRequest) -> Result<String, ApiError> {
-    #[derive(Serialize)]
-    struct SignedAdjustment<'a> {
-        wallet_id: &'a str,
-        tx_id: &'a str,
-        lot_id: &'a str,
-        delta_points: i64,
-        expires_epoch: i64,
-        reason: &'a str,
-    }
-    let bytes = serde_json::to_vec(&SignedAdjustment {
-        wallet_id: &request.wallet_id,
-        tx_id: &request.tx_id,
-        lot_id: &request.lot_id,
-        delta_points: request.delta_points,
-        expires_epoch: request.expires_epoch,
-        reason: &request.reason,
-    })
-    .map_err(|_| ApiError::BadRequest("Could not encode adjustment".into()))?;
-    Ok(crate::hex_encode(&Sha256::digest(bytes)))
 }
 
 pub(crate) async fn authorize(
@@ -129,6 +164,10 @@ pub(crate) async fn authorize(
     if !claims.roles.iter().any(|value| value == role) {
         return Err(ApiError::Forbidden);
     }
+    if role == "loyalty.adjust" {
+        let approval = auth.verify_adjustment_approval(&request, &claims)?;
+        request.extensions_mut().insert(approval);
+    }
     let headers = request.headers_mut();
     for name in [
         "x-tenant-id",
@@ -138,6 +177,7 @@ pub(crate) async fn authorize(
         "x-approver-id",
         "x-actor-role",
         "x-approved-adjustment",
+        ADJUSTMENT_APPROVAL_HEADER,
     ] {
         headers.remove(name);
     }
@@ -157,22 +197,5 @@ pub(crate) async fn authorize(
             "SharedRls"
         }),
     );
-    if role == "loyalty.adjust" {
-        let approval = claims
-            .approval
-            .filter(|approval| {
-                valid_id(&approval.approver_id) && approval.approver_id != claims.sub
-            })
-            .ok_or(ApiError::SegregationOfDutiesViolation)?;
-        headers.insert(
-            "x-approver-id",
-            HeaderValue::from_str(&approval.approver_id).map_err(|_| ApiError::Unauthorized)?,
-        );
-        headers.insert(
-            "x-approved-adjustment",
-            HeaderValue::from_str(&adjustment_digest(&approval.adjustment)?)
-                .map_err(|_| ApiError::Forbidden)?,
-        );
-    }
     Ok(next.run(request).await)
 }

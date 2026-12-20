@@ -1,0 +1,252 @@
+[
+  {
+    "id": "wallet.lot-bounds",
+    "requirement": "Nonnegative lot bounds and available-balance preservation under sorting and synchronous expiry.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.lot_conservation_and_nonneg"]
+  },
+  {
+    "id": "wallet.earn-lot",
+    "requirement": "A newly earned lot satisfies the conservation bounds on both sides of expiry.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.earn_lot_conserved"]
+  },
+  {
+    "id": "wallet.redeem-fefo",
+    "requirement": "Allocation sorts without losing lots, uses expiration, earn time and lot ID in that order, and does not consume expired lots.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.fefo_deterministic_and_unexpired", "LoyaltySpec.fefoAllocate_order_spec"]
+  },
+  {
+    "id": "wallet.redeem-quantity-and-rejection",
+    "requirement": "A fresh positive redemption allocates exactly the requested amount if affordable and changes no ledger state otherwise.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.redeem_step_quantity_and_rejection"]
+  },
+  {
+    "id": "wallet.refund-bounds",
+    "requirement": "A partial return stays within the original allocation and changes no spendable balance when credited to an expired lot. Unswept points are retained for a later expiry sweep.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "crates/loyalty-core/src/lib.rs"],
+    "proofs": ["LoyaltySpec.partial_refund_bounded_and_post_exp_neutral",
+               "LoyaltySpec.restoreLotAtTime_post_exp", "LoyaltySpec.sweep_expired_refund_remainder"]
+  },
+  {
+    "id": "wallet.refund-lifo",
+    "requirement": "Refund consumption starts with the most recent allocation and exhausts it before moving to the previous one.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.refundFromRedeem_lifo"]
+  },
+  {
+    "id": "wallet.clawback-accounting",
+    "requirement": "Clawback partitions the amount into an unused cancellation, expired offset and review shortfall.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.clawback_accounting_identity", "LoyaltySpec.computeClawback_spec"]
+  },
+  {
+    "id": "wallet.clawback-reference-and-limit",
+    "requirement": "A fresh clawback can post only against its original earn and within the lot's cumulative initial-points cap; rejection leaves ledger state unchanged.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "crates/loyalty-api/src/lib.rs"],
+    "proofs": ["LoyaltySpec.clawback_step_admission"]
+  },
+  {
+    "id": "wallet.adjust-credit",
+    "requirement": "A credit preserves lot bounds and increases remaining or expired points according to the original expiry.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql"],
+    "proofs": ["LoyaltySpec.creditAdjustment_spec"]
+  },
+  {
+    "id": "wallet.adjust-debit",
+    "requirement": "Debit eligibility requires an unexpired lot and sufficient points; an accepted debit preserves lot bounds.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.debitAdjustment_spec"]
+  },
+  {
+    "id": "wallet.explicit-sweep",
+    "requirement": "A fresh sweep advances the sequence once, preserves spendable balance and emits at most 50 expiry deltas.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.expireSweep_step_spec"]
+  },
+  {
+    "id": "wallet.local-idempotency",
+    "requirement": "For the modeled wallet and payload signature, replays and conflicting retries leave the wallet state unchanged.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.idempotency"]
+  },
+  {
+    "id": "wallet.key-and-reference-scope",
+    "requirement": "Tenant-scoped transaction, idempotency and lot keys enforce full payload identity and the correct wallet scope for references.",
+    "implementation": ["db/migrations/005_pg_trace_oracle.sql", "db/migrations/006_persistent_ledger.sql",
+                       "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.WalletKeyScope.invalid_posting_keys_reject_without_effects",
+               "LoyaltySpec.WalletKeyScope.tenant_key_scope",
+               "LoyaltySpec.WalletKeyScope.full_payload_identity",
+               "LoyaltySpec.WalletKeyScope.metadata_not_payload",
+               "LoyaltySpec.WalletKeyScope.existing_key_preserves_state",
+               "LoyaltySpec.WalletKeyScope.tenant_transaction_collision",
+               "LoyaltySpec.WalletKeyScope.tenant_earn_lot_collision",
+               "LoyaltySpec.WalletKeyScope.return_reference_scope",
+               "LoyaltySpec.WalletKeyScope.clawback_reference_binding",
+               "LoyaltySpec.WalletKeyScope.adjustment_reference_scope"]
+  },
+  {
+    "id": "wallet.fixed-width-arithmetic",
+    "requirement": "Point and sequence calculations agree with the mathematical model over the supported fixed-width domain; out-of-range results cannot post.",
+    "implementation": ["db/migrations/001_ledger.sql", "db/migrations/005_pg_trace_oracle.sql",
+                       "db/migrations/006_persistent_ledger.sql", "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.WalletFixedWidth.checked_posting_agrees_with_unbounded",
+               "LoyaltySpec.WalletFixedWidth.out_of_range_cannot_post",
+               "LoyaltySpec.WalletFixedWidth.checked_delta_sum_exact",
+               "LoyaltySpec.WalletFixedWidth.checked_wallet_sequence_successor"]
+  },
+  {
+    "id": "wallet.concurrent-posting",
+    "requirement": "Concurrent posts serialize per wallet; no lost updates, sequence collisions or double consumption are possible.",
+    "implementation": ["db/migrations/006_persistent_ledger.sql", "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.WalletConcurrency.successful_posts_have_distinct_sequences",
+               "LoyaltySpec.WalletConcurrency.concurrent_earn_does_not_lose_credit",
+               "LoyaltySpec.WalletConcurrency.serialized_debits_cannot_overconsume"]
+  },
+  {
+    "id": "wallet.ledger-outbox-atomicity",
+    "requirement": "A committed post binds wallet, lots, ledger, review and Outbox effects to one transaction; a rollback exposes none.",
+    "implementation": ["db/migrations/006_persistent_ledger.sql", "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.WalletPostingAtomicity.pending_post_is_invisible",
+               "LoyaltySpec.WalletPostingAtomicity.commit_posts_whole_bundle",
+               "LoyaltySpec.WalletPostingAtomicity.commit_links_ledger_review_and_outbox",
+               "LoyaltySpec.WalletPostingAtomicity.rollback_and_outbox_failure_preserve_snapshot"]
+  },
+  {
+    "id": "wallet.read-snapshot",
+    "requirement": "The wallet balance, sequence and lot list in one API response describe the same database snapshot.",
+    "implementation": ["crates/loyalty-api/src/lib.rs", "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.WalletSnapshot.read_one_revision",
+               "LoyaltySpec.WalletSnapshot.read_spendable_balance"]
+  },
+  {
+    "id": "campaign.budget",
+    "requirement": "An active campaign charges only the wallet's shard, never overspends it and never charges twice for a retry.",
+    "implementation": ["db/migrations/001_ledger.sql", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.CampaignBudget.posted_spec",
+               "LoyaltySpec.CampaignBudget.sibling_unchanged",
+               "LoyaltySpec.CampaignBudget.uncharged_preserves_state",
+               "LoyaltySpec.CampaignBudget.fresh_inactive_rejected",
+               "LoyaltySpec.CampaignBudget.fresh_exhausted_rejected",
+               "LoyaltySpec.CampaignBudget.exact_retry_after_post",
+               "LoyaltySpec.CampaignBudget.trace_shard_conservation"]
+  },
+  {
+    "id": "tenant.api-authorization",
+    "requirement": "Only authenticated subjects with the required role and tenant scope can use a production operation.",
+    "implementation": ["crates/loyalty-api/src/auth.rs", "crates/loyalty-api/src/lib.rs"],
+    "proofs": ["LoyaltySpec.TenantAuthorization.admit_iff_authenticated_role_scope",
+               "LoyaltySpec.TenantAuthorization.authorize_preserves_admission",
+               "LoyaltySpec.TenantAuthorization.client_context_cannot_override"]
+  },
+  {
+    "id": "tenant.persistence-isolation",
+    "requirement": "Requests cannot read or write rows outside the effective tenant; missing context fails closed.",
+    "implementation": ["db/migrations/003_rls.sql", "db/migrations/009_partition_access.sql",
+                       "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.TenantPersistence.visible_iff_effective_tenant",
+               "LoyaltySpec.TenantPersistence.insert_applied_iff_effective_tenant",
+               "LoyaltySpec.TenantPersistence.update_applied_iff_both_effective_tenant",
+               "LoyaltySpec.TenantPersistence.update_cannot_reassign_tenant",
+               "LoyaltySpec.TenantPersistence.missing_context_fails_closed",
+               "LoyaltySpec.TenantPersistence.foreign_balance_unchanged"]
+  },
+  {
+    "id": "tenant.pii-minimization",
+    "requirement": "Ledger and relay identities cannot access raw PII, and projections governed by masking do not disclose it.",
+    "implementation": ["db/migrations/004_pii_anon.sql", "db/migrations/007_outbox_relay.sql",
+                       "db/migrations/008_pii_role_separation.sql"],
+    "proofs": ["LoyaltySpec.PiiProjection.ledger_and_relay_have_no_vault_access",
+               "LoyaltySpec.PiiProjection.masked_projection_ignores_private_fields"]
+  },
+  {
+    "id": "adjustment.dual-control",
+    "requirement": "Adjustments require distinct authorized principals, payload-bound approval and matching audit evidence.",
+    "implementation": ["crates/loyalty-api/src/auth.rs", "crates/loyalty-api/src/lib.rs",
+                       "crates/loyalty-api/src/repository/mod.rs", "web/bff/server.mjs",
+                       "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.AdjustmentDualControl.approval_valid_iff",
+               "LoyaltySpec.AdjustmentDualControl.authorization_requires_independent_approval",
+               "LoyaltySpec.AdjustmentDualControl.rejected_adjustment_preserves_state",
+               "LoyaltySpec.AdjustmentDualControl.verified_adjustment_commits_matching_audit",
+               "LoyaltySpec.AdjustmentDualControl.retry_cannot_change_audit"]
+  },
+  {
+    "id": "review.lifecycle",
+    "requirement": "Only valid review transitions are allowed and the audit record represents the committed resolution.",
+    "implementation": ["crates/loyalty-api/src/lib.rs", "crates/loyalty-api/src/auth.rs",
+                       "crates/loyalty-api/src/repository/mod.rs"],
+    "proofs": ["LoyaltySpec.ReviewLifecycle.parse_resolution_iff",
+               "LoyaltySpec.ReviewLifecycle.valid_commit_iff",
+               "LoyaltySpec.ReviewLifecycle.committed_resolution_audit",
+               "LoyaltySpec.ReviewLifecycle.rejected_resolution_preserves_state",
+               "LoyaltySpec.ReviewLifecycle.terminal_resolution_is_final"]
+  },
+  {
+    "id": "bff.production-routing",
+    "requirement": "Production requests use the upstream API and upstream failures never fall back to demo state.",
+    "implementation": ["web/bff/server.mjs"],
+    "proofs": ["LoyaltySpec.BffProduction.production_routing",
+               "LoyaltySpec.BffProduction.proxy_preserves_upstream_and_fails_closed"]
+  },
+  {
+    "id": "outbox.lease-and-ack",
+    "requirement": "An expired lease can be retried; only a successful current lease can acknowledge the delivery.",
+    "implementation": ["crates/loyalty-worker/src/relay.rs"],
+    "proofs": ["LoyaltySpec.OutboxRelease.expired_lease_retriable",
+               "LoyaltySpec.OutboxRelease.acknowledgment_iff_successful_current_lease",
+               "LoyaltySpec.OutboxRelease.stale_lease_cannot_ack_reclaim"]
+  },
+  {
+    "id": "outbox.watermark-and-retention",
+    "requirement": "Suppressed history is not sent and partition retention cannot remove an outstanding deliverable event.",
+    "implementation": ["crates/loyalty-worker/src/relay.rs", "db/migrations/007_outbox_relay.sql"],
+    "proofs": ["LoyaltySpec.OutboxRelease.watermark_suppresses_claim",
+               "LoyaltySpec.OutboxRelease.retention_preserves_pending_partition"]
+  },
+  {
+    "id": "outbox.durable-receipt",
+    "requirement": "A stable receipt identity is tenant-bound, duplicate acknowledgments preserve the first receipt, and failure is not acknowledgment.",
+    "implementation": ["tests/staging-receiver/receiver.py", "tests/staging-receiver/receipt_contract.py"],
+    "proofs": ["LoyaltySpec.DurableReceipt.other_tenant_key_rejected",
+               "LoyaltySpec.DurableReceipt.different_tenant_receipts_are_independent",
+               "LoyaltySpec.DurableReceipt.duplicate_preserves_first_receipt_after_restart",
+               "LoyaltySpec.DurableReceipt.changed_payload_rejected",
+               "LoyaltySpec.DurableReceipt.storage_failure_is_not_acknowledgment",
+               "LoyaltySpec.DurableReceipt.acknowledgment_requires_matching_receipt"]
+  },
+  {
+    "id": "recovery.historical-replay",
+    "requirement": "A verified ordered journal replay at the recorded business epochs reproduces the committed ledger across expiry.",
+    "implementation": ["tests/load/run_local_pitr.py", "db/migrations/006_persistent_ledger.sql"],
+    "proofs": ["LoyaltySpec.HistoricalReplay.orderedJournalReplayAtPrefix",
+               "LoyaltySpec.HistoricalReplay.committedJournalReplayPreservesReceipts",
+               "LoyaltySpec.HistoricalReplay.historicalRedemptionAcrossExpiry"]
+  },
+  {
+    "id": "migration.legacy-rule-translation",
+    "requirement": "Supported legacy rounding, credit and expiry rules translate without changing the business result.",
+    "implementation": ["migration/oracle/PKG_POINT_CALC.sql", "migration/oracle/legacy_staging.sql",
+                       "migration/oracle/build_ledger_job.sql"],
+    "proofs": ["LoyaltySpec.LegacyRuleTranslation.earn_points_two_stage_bounds",
+               "LoyaltySpec.LegacyRuleTranslation.earn_points_nonpositive",
+               "LoyaltySpec.LegacyRuleTranslation.earn_points_default_bonus",
+               "LoyaltySpec.LegacyRuleTranslation.historical_credit_preserved",
+               "LoyaltySpec.LegacyRuleTranslation.inclusive_expiry_next_month",
+               "LoyaltySpec.LegacyRuleTranslation.cutoff_is_exclusive"]
+  },
+  {
+    "id": "migration.reconciliation",
+    "requirement": "Frozen cutover reconciliation detects missing or unexpected legacy identities and per-lot or aggregate balance differences.",
+    "implementation": ["migration/oracle/reconcile_lots.sql"],
+    "proofs": ["LoyaltySpec.MigrationReconciliation.unmatched_identity_detected",
+               "LoyaltySpec.MigrationReconciliation.balance_differences_detected",
+               "LoyaltySpec.MigrationReconciliation.balance_differences_unique",
+               "LoyaltySpec.MigrationReconciliation.no_unexpected_legacy_tx_ids_iff",
+               "LoyaltySpec.MigrationReconciliation.pass_iff_normalized_contract",
+               "LoyaltySpec.MigrationReconciliation.lot_difference_holds_cutover"]
+  }
+]

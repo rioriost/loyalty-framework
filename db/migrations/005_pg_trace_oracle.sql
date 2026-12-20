@@ -9,8 +9,6 @@
 --   `lot_id TEXT COLLATE "C"`, and atomic subtransaction rollback on error.
 -- =============================================================================
 
-GRANT DELETE ON ALL TABLES IN SCHEMA loyalty TO loyalty_app_role;
-
 CREATE OR REPLACE FUNCTION loyalty.exec_single_command_pg(
     p_tenant_id TEXT,
     p_wallet_id TEXT,
@@ -211,28 +209,25 @@ BEGIN
     ELSIF v_kind IN ('Clawback', 'CLAWBACK') THEN
         v_ref_tx_id := COALESCE(p_cmd->>'ref_tx_id', '');
         v_target_lot_id := NULLIF(p_cmd->>'target_lot_id', '');
-        IF v_target_lot_id IS NULL THEN
-            SELECT target_lot_id
-              INTO v_target_lot_id
-              FROM loyalty.tx_lookup
-             WHERE tenant_id = p_tenant_id
-               AND tx_id = v_ref_tx_id
-               AND wallet_id = p_wallet_id;
-        END IF;
 
         IF v_points <= 0 THEN
             v_error_code := 'INVALID_POINTS';
         ELSE
-            SELECT *
+            SELECT lot.*
               INTO v_lot_rec
-              FROM loyalty.point_lot
-             WHERE tenant_id = p_tenant_id
-               AND wallet_id = p_wallet_id
-               AND lot_id = v_target_lot_id;
+              FROM loyalty.tx_lookup earn
+              JOIN loyalty.point_lot lot
+                ON lot.tenant_id = earn.tenant_id AND lot.wallet_id = earn.wallet_id
+               AND lot.source_tx_id = earn.tx_id
+               AND lot.lot_id = COALESCE(v_target_lot_id, earn.target_lot_id)
+             WHERE earn.tenant_id = p_tenant_id AND earn.wallet_id = p_wallet_id
+               AND earn.tx_id = v_ref_tx_id AND earn.tx_kind = 'EARN';
             IF NOT FOUND THEN
                 v_error_code := 'LOT_NOT_FOUND';
             ELSIF v_points > (v_lot_rec.initial_points - v_lot_rec.clawed_back_points) THEN
                 v_error_code := 'CLAWBACK_EXCEEDS_EARNED';
+            ELSE
+                v_target_lot_id := v_lot_rec.lot_id;
             END IF;
         END IF;
 
@@ -248,9 +243,9 @@ BEGIN
              WHERE tenant_id = p_tenant_id
                AND wallet_id = p_wallet_id
                AND lot_id = v_lot_id;
-            IF NOT FOUND THEN
+            IF NOT FOUND OR v_lot_rec.expires_epoch <= v_tx_time THEN
                 v_error_code := 'LOT_NOT_FOUND';
-            ELSIF v_lot_rec.remaining_points < (-v_points) THEN
+            ELSIF v_points < -v_lot_rec.remaining_points THEN
                 v_error_code := 'INSUFFICIENT_BALANCE';
             END IF;
         END IF;
@@ -486,7 +481,7 @@ BEGIN
                 END IF;
             ELSE
                 UPDATE loyalty.point_lot
-                   SET remaining_points = remaining_points - (-v_points)
+                   SET remaining_points = remaining_points + v_points
                  WHERE tenant_id = p_tenant_id AND lot_id = v_lot_id;
             END IF;
             v_deltas := v_deltas || jsonb_build_array(
@@ -658,5 +653,5 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION loyalty.eval_trace_pg(JSONB)
-    TO loyalty_app_role, loyalty_worker_role, loyalty_priv_audit;
+REVOKE EXECUTE ON FUNCTION loyalty.eval_trace_pg(JSONB)
+    FROM PUBLIC, loyalty_app_role, loyalty_worker_role, loyalty_priv_audit;

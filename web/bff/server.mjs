@@ -59,6 +59,10 @@ export function createBffServer(options = {}) {
     for (const name of forwardRequestHeaders) {
       if (typeof req.headers[name] === 'string') headers[name] = req.headers[name];
     }
+    if (req.method === 'POST' && pathname === '/v1/adjustments' &&
+        typeof req.headers['x-adjustment-approval'] === 'string') {
+      headers['x-adjustment-approval'] = req.headers['x-adjustment-approval'];
+    }
     let body;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const chunks = [];

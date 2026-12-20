@@ -47,7 +47,6 @@ PROTOCOL_CONTRACT_PATH = REPO_ROOT / "contracts" / "diff-trace-protocol.json"
 LEAN_ORACLE_BIN = REPO_ROOT / "formal" / ".lake" / "build" / "bin" / "loyalty-oracle"
 RUST_ORACLE_DEBUG_BIN = REPO_ROOT / "target" / "debug" / "core-oracle"
 RUST_ORACLE_RELEASE_BIN = REPO_ROOT / "target" / "release" / "core-oracle"
-DB_MIGRATIONS_DIR = REPO_ROOT / "db" / "migrations"
 
 MAX_SYNC_EXPIRE_LOTS = 50
 
@@ -280,10 +279,10 @@ def evaluate_trace_reference(trace_input: Dict[str, Any]) -> Dict[str, Any]:
 
         elif kind == "Clawback":
             ref_tx_id = str(cmd.get("ref_tx_id") or "")
-            target_lot_id = cmd.get("target_lot_id") or (earn_map[ref_tx_id][0] if ref_tx_id in earn_map else None)
+            target_lot_id = earn_map[ref_tx_id][0] if ref_tx_id in earn_map else None
             if points <= 0:
                 error_code = "INVALID_POINTS"
-            elif not target_lot_id or target_lot_id not in lot_map:
+            elif target_lot_id not in lot_map or cmd.get("target_lot_id") not in (None, "", target_lot_id):
                 error_code = "LOT_NOT_FOUND"
             else:
                 lot = lot_map[target_lot_id]
@@ -553,10 +552,10 @@ def evaluate_trace_rust_core_mirror(trace_input: Dict[str, Any]) -> Dict[str, An
 
         elif kind == "Clawback":
             ref_tx_id = str(cmd.get("ref_tx_id") or "")
-            lid = cmd.get("target_lot_id") or w_earns.get(ref_tx_id)
+            lid = w_earns.get(ref_tx_id)
             if points <= 0:
                 err = "INVALID_POINTS"
-            elif not lid or lid not in w_lots:
+            elif lid not in w_lots or cmd.get("target_lot_id") not in (None, "", lid):
                 err = "LOT_NOT_FOUND"
             else:
                 lot = w_lots[lid]
@@ -959,22 +958,16 @@ class HorizonDbSqlEngine:
 
             elif kind == "Clawback":
                 ref_tx_id = f"{wallet_id}:{cmd.get('ref_tx_id', '')}"
-                target_lot_id = cmd.get("target_lot_id")
-                if not target_lot_id:
-                    tl = cur.execute(
-                        "SELECT target_lot_id FROM tx_lookup WHERE tenant_id = ? AND tx_id = ? AND wallet_id = ?",
-                        (tenant_id, ref_tx_id, wallet_id),
-                    ).fetchone()
-                    target_lot_id = tl["target_lot_id"] if tl else None
-
-                lot_row = (
-                    cur.execute(
-                        "SELECT * FROM point_lot WHERE tenant_id = ? AND wallet_id = ? AND lot_id = ?",
-                        (tenant_id, wallet_id, target_lot_id),
-                    ).fetchone()
-                    if target_lot_id
-                    else None
-                )
+                requested_lot = cmd.get("target_lot_id") or None
+                lot_row = cur.execute(
+                    """
+                    SELECT lot.* FROM tx_lookup earn
+                    JOIN point_lot lot ON lot.tenant_id = earn.tenant_id AND lot.wallet_id = earn.wallet_id
+                      AND lot.source_tx_id = earn.tx_id AND lot.lot_id = COALESCE(?, earn.target_lot_id)
+                    WHERE earn.tenant_id = ? AND earn.wallet_id = ? AND earn.tx_id = ? AND earn.tx_kind = 'EARN'
+                    """,
+                    (requested_lot, tenant_id, wallet_id, ref_tx_id),
+                ).fetchone()
                 if points <= 0:
                     error_code = "INVALID_POINTS"
                 elif lot_row is None:
@@ -982,6 +975,7 @@ class HorizonDbSqlEngine:
                 elif points > lot_row["initial_points"] - lot_row["clawed_back_points"]:
                     error_code = "CLAWBACK_EXCEEDS_EARNED"
                 else:
+                    target_lot_id = lot_row["lot_id"]
                     cancel_unused = min(points, lot_row["remaining_points"])
                     offset_expired = min(points - cancel_unused, lot_row["expired_points"])
                     review_shortfall = points - cancel_unused - offset_expired
@@ -1501,7 +1495,7 @@ class PostgresSqlEngine:
         if not psql_bin:
             raise RuntimeError("psql client binary not found in PATH or standard locations")
         self.psql_bin = psql_bin
-        self.server_version = self._verify_and_prepare_schema()
+        self.server_version = self._verify_schema()
 
     def _run_psql(self, sql: str, tuples_only: bool = True) -> str:
         cmd = [self.psql_bin, "-X", "-v", "ON_ERROR_STOP=1", "-q"]
@@ -1518,7 +1512,7 @@ class PostgresSqlEngine:
         )
         return proc.stdout.decode("utf-8")
 
-    def _verify_and_prepare_schema(self) -> str:
+    def _verify_schema(self) -> str:
         ver = self._run_psql("SELECT version();").strip()
         if "PostgreSQL" not in ver:
             raise RuntimeError(f"Connected database is not PostgreSQL: {ver}")
@@ -1526,39 +1520,15 @@ class PostgresSqlEngine:
         if major != 17:
             raise RuntimeError(f"Strict differential comparison requires PostgreSQL 17, got: {ver}")
 
-        has_fn = self._run_psql(
-            "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-            "WHERE n.nspname = 'loyalty' AND p.proname = 'eval_trace_pg')::text;"
+        prepared = self._run_psql(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loyalty_oracle_test_role' "
+            "AND has_function_privilege(oid, to_regprocedure('loyalty.eval_trace_pg(jsonb)'), 'EXECUTE'));"
         ).strip()
-        if has_fn != "t":
-            migration_files = [
-                "001_ledger.sql",
-                "002_partitions.sql",
-                "003_rls.sql",
-                "004_pii_anon.sql",
-                "005_pg_trace_oracle.sql",
-            ]
-            for mig in migration_files:
-                mig_path = DB_MIGRATIONS_DIR / mig
-                if not mig_path.exists():
-                    raise FileNotFoundError(f"Missing required PostgreSQL migration file: {mig_path}")
-                proc = subprocess.run(
-                    [
-                        self.psql_bin,
-                        "-X",
-                        "-v",
-                        "ON_ERROR_STOP=1",
-                        "-q",
-                        "--dbname",
-                        self.dsn,
-                        "-f",
-                        str(mig_path),
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    check=True,
-                    timeout=60,
-                )
+        if prepared != "t":
+            raise RuntimeError(
+                "Differential PostgreSQL schema is not prepared. Apply all migrations in order, then "
+                "db/tests/setup_trace_oracle.sql on a disposable database."
+            )
         return ver.splitlines()[0]
 
     def evaluate_trace(self, trace_input: Dict[str, Any]) -> Dict[str, Any]:

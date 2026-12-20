@@ -275,6 +275,7 @@ pub enum TraceCommandKind {
     PartialReturn,
     Clawback,
     AdminAdjust,
+    ExpireSweep,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -325,6 +326,7 @@ impl TraceCommand {
                     .unwrap_or_else(|| format!("adj-{}", self.tx_id));
                 format!("AdminAdjust|{}|{}", lot_id, self.points)
             }
+            TraceCommandKind::ExpireSweep => "ExpireSweep".to_string(),
         }
     }
 }
@@ -789,13 +791,21 @@ impl WalletState {
                 if cmd.points <= 0 {
                     Err(LedgerError::InvalidPoints)
                 } else {
-                    let target_lot_id = cmd.target_lot_id.clone().or_else(|| {
-                        cmd.ref_tx_id
-                            .as_ref()
-                            .and_then(|tx| working.earn_records.get(tx).map(|e| e.lot_id.clone()))
-                    });
+                    let target_lot_id = cmd
+                        .ref_tx_id
+                        .as_ref()
+                        .and_then(|tx| working.earn_records.get(tx))
+                        .filter(|earn| match cmd.target_lot_id.as_deref() {
+                            None | Some("") => true,
+                            Some(target) => target == earn.lot_id.as_str(),
+                        })
+                        .map(|earn| earn.lot_id.as_str());
                     if let Some(lot_id) = target_lot_id {
-                        if let Some(lot) = working.lots.get_mut(&lot_id) {
+                        if let Some(lot) = working
+                            .lots
+                            .get_mut(lot_id)
+                            .filter(|lot| Some(&lot.source_tx_id) == cmd.ref_tx_id.as_ref())
+                        {
                             let c = cmd.points;
                             if c > lot.initial_points - lot.clawed_back_points {
                                 Err(LedgerError::ClawbackExceedsEarned)
@@ -804,7 +814,7 @@ impl WalletState {
                                 lot.remaining_points -= cancel_unused;
                                 if cancel_unused > 0 {
                                     deltas.push(DeltaItem::new(
-                                        &lot_id,
+                                        lot_id,
                                         -cancel_unused,
                                         LotDeltaReason::CLAWBACK_UNUSED,
                                     ));
@@ -814,7 +824,7 @@ impl WalletState {
                                 lot.expired_points -= offset_expired;
                                 if offset_expired > 0 {
                                     deltas.push(DeltaItem::new(
-                                        &lot_id,
+                                        lot_id,
                                         0,
                                         LotDeltaReason::CLAWBACK_EXPIRED_OFFSET,
                                     ));
@@ -881,12 +891,13 @@ impl WalletState {
                     ));
                     Ok(("ADJUSTMENT".to_string(), cmd.points))
                 } else {
-                    let deduct = -cmd.points;
                     if let Some(lot) = working.lots.get_mut(&lot_id) {
-                        if lot.remaining_points < deduct {
+                        if lot.expires_at <= cmd.tx_time {
+                            Err(LedgerError::LotNotFound)
+                        } else if cmd.points < -lot.remaining_points {
                             Err(LedgerError::InsufficientBalance)
                         } else {
-                            lot.remaining_points -= deduct;
+                            lot.remaining_points += cmd.points;
                             deltas.push(DeltaItem::new(
                                 &lot_id,
                                 cmd.points,
@@ -899,6 +910,10 @@ impl WalletState {
                     }
                 }
             }
+            TraceCommandKind::ExpireSweep => Ok((
+                "EXPIRE_SWEEP".to_string(),
+                deltas.iter().map(|delta| delta.delta).sum(),
+            )),
         };
 
         match exec_result {

@@ -1,0 +1,15 @@
+FROM postgres:17-alpine
+
+RUN apk upgrade --no-cache && rm -f /usr/local/bin/gosu
+
+WORKDIR /opt/loyalty
+COPY --chown=postgres:postgres db/migrations/ db/migrations/
+COPY --chown=postgres:postgres scripts/azure-staging/bootstrap-db.sh scripts/azure-staging/bootstrap.sql scripts/azure-staging/
+COPY --chown=postgres:postgres tests/load/seed_staging_fixture.sql tests/load/
+
+USER postgres
+RUN test -r scripts/azure-staging/bootstrap-db.sh && test -r scripts/azure-staging/bootstrap.sql \
+    && test -r db/migrations/007_outbox_relay.sql && test -r tests/load/seed_staging_fixture.sql
+ARG RELEASE_SOURCE_SHA
+LABEL org.opencontainers.image.revision="${RELEASE_SOURCE_SHA}"
+ENTRYPOINT ["/bin/sh", "/opt/loyalty/scripts/azure-staging/bootstrap-db.sh"]

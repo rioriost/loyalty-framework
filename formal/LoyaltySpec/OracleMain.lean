@@ -8,6 +8,22 @@
 import Lean.Data.Json
 import LoyaltySpec.State
 import LoyaltySpec.Theorems
+import LoyaltySpec.AdjustmentDualControl
+import LoyaltySpec.BffProduction
+import LoyaltySpec.CampaignBudget
+import LoyaltySpec.DurableReceipt
+import LoyaltySpec.LegacyRuleTranslation
+import LoyaltySpec.MigrationReconciliation
+import LoyaltySpec.OutboxRelease
+import LoyaltySpec.PiiProjection
+import LoyaltySpec.ReviewLifecycle
+import LoyaltySpec.TenantAuthorization
+import LoyaltySpec.TenantPersistence
+import LoyaltySpec.WalletConcurrency
+import LoyaltySpec.WalletFixedWidth
+import LoyaltySpec.WalletKeyScope
+import LoyaltySpec.WalletPostingAtomicity
+import LoyaltySpec.WalletSnapshot
 
 open Lean (Json ToJson toJson)
 open LoyaltySpec
@@ -67,6 +83,14 @@ def parseCommand (j : Json) (idx : Nat) : Except String Command := do
     let targetLotId := getStrFieldD j "target_lot_id" ""
     let pts := getNatFieldD j "points" 0
     return Command.Clawback stepNo idemKey txTime txId refTxId targetLotId pts
+  | "AdminAdjust" | "ADJUSTMENT" =>
+    let rawLotId := getStrFieldD j "lot_id" ""
+    let lotId := if rawLotId == "" then s!"adj-{txId}" else rawLotId
+    let pts ← match getObjField? j "points" with
+      | some v => v.getInt?
+      | none => throw "AdminAdjust requires signed integer points"
+    let expAt := getNatFieldD j "expires_at" (txTime + 86400 * 365)
+    return Command.AdminAdjust stepNo idemKey txTime txId lotId pts expAt
   | "ExpireSweep" | "EXPIRE_SWEEP" =>
     return Command.ExpireSweep stepNo idemKey txTime txId
   | other =>
@@ -246,6 +270,38 @@ partial def runBatchJsonlStdin (stdout : IO.FS.Stream) : IO UInt32 := do
 
 /-- Main entry point for `loyalty-oracle`. -/
 def main (args : List String) : IO UInt32 := do
+  if let "--release-model" :: rest := args then
+    let [name] := rest
+      | IO.eprintln "--release-model requires exactly one model name"; return 1
+    let model : Option (Json → Except String Json) := match name with
+      | "adjustment-dual-control" => some AdjustmentDualControl.runReleaseModel
+      | "bff-production" => some BffProduction.runReleaseModel
+      | "campaign-budget" => some CampaignBudget.runReleaseModel
+      | "durable-receipt" => some DurableReceipt.runReleaseModel
+      | "legacy-rule-translation" => some LegacyRuleTranslation.runReleaseModel
+      | "migration-reconciliation" => some MigrationReconciliation.runReleaseModel
+      | "outbox" => some OutboxRelease.runReleaseModel
+      | "pii-projection" => some PiiProjection.runReleaseModel
+      | "review-lifecycle" => some ReviewLifecycle.runReleaseModel
+      | "tenant-authorization" => some TenantAuthorization.runReleaseModel
+      | "tenant-persistence" => some TenantPersistence.runReleaseModel
+      | "wallet-concurrency" => some WalletConcurrency.runReleaseModel
+      | "wallet-fixed-width" => some WalletFixedWidth.runReleaseModel
+      | "wallet-key-scope" => some WalletKeyScope.runReleaseModel
+      | "wallet-posting-atomicity" => some WalletPostingAtomicity.runReleaseModel
+      | "wallet-snapshot" => some WalletSnapshot.runReleaseModel
+      | _ => none
+    let some runModel := model
+      | IO.eprintln s!"Unknown release model: {name}"; return 1
+    let input ← readAllStdin
+    match Json.parse input >>= runModel with
+    | .error err =>
+      IO.eprintln s!"Failed to evaluate release model {name}: {err}"
+      return 1
+    | .ok output =>
+      IO.println output.compress
+      return 0
+
   if hasFlag args "--version" || hasFlag args "-v" then
     IO.println "loyalty-oracle 0.1.0 (lean4 v4.15.0)"
     return 0

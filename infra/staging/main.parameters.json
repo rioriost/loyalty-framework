@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "location": { "value": "${AZURE_LOCATION}" },
+    "phase": { "value": "${LOYALTY_STAGE_PHASE=foundation}" },
+    "budgetEmail": { "value": "${STAGING_BUDGET_EMAIL}" },
+    "budgetStartDate": { "value": "${STAGING_BUDGET_START_DATE}" },
+    "budgetEndDate": { "value": "${STAGING_BUDGET_END_DATE}" },
+    "bootstrapDigest": { "value": "${STAGING_BOOTSTRAP_DIGEST}" },
+    "apiDigest": { "value": "${STAGING_API_DIGEST}" },
+    "webDigest": { "value": "${STAGING_WEB_DIGEST}" },
+    "relayDigest": { "value": "${STAGING_RELAY_DIGEST}" },
+    "receiverDigest": { "value": "${STAGING_RECEIVER_DIGEST}" },
+    "verifierDigest": { "value": "${STAGING_VERIFIER_DIGEST}" },
+    "tenantId": { "value": "${STAGING_TENANT_ID}" },
+    "fixtureId": { "value": "${STAGING_LOAD_FIXTURE_ID}" },
+    "issuer": { "value": "${STAGING_AUTH_ISSUER}" },
+    "audience": { "value": "${STAGING_AUTH_AUDIENCE}" }
+  }
+}

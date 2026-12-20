@@ -1,0 +1,10 @@
+{
+  "write_rate_per_second": 300,
+  "duration_seconds": 900,
+  "latency_ms": {
+    "earn": {"p(95)": 80, "p(99)": 150},
+    "redeem": {"p(95)": 120, "p(99)": 220},
+    "balance": {"p(95)": 25, "p(99)": 50}
+  },
+  "unexpected_error_rate": 0.0005
+}
